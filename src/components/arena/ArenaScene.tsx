@@ -196,6 +196,8 @@ type ArenaDebug = {
   state: () => { pos: number[]; target: number[]; bloom: boolean };
   forceBlack: (v: boolean) => void;
   setBloomKnee: (v: number) => void;
+  /** Per-frame application-side render time (ms) + shader program count; used to attribute transition hitches. */
+  frameLog: { start: () => void; stop: () => { t: number; cpu: number; programs: number }[] };
   seatsInfo: () => {
     meshes: { name: string; count: number; material: string }[];
     seatCount: number;
@@ -258,6 +260,11 @@ function applySeatColors(seats: SeatInstanceIndex, matchIds: ReadonlySet<SeatId>
   }
 }
 
+/** 0.08 per 60 fps frame (the previous per-frame value), now applied per second of wall-clock time. */
+const DAMPING_PER_60FPS_FRAME = 0.08;
+/** Camera speed (px/frame at 1080p, 58° fov) below which the glide is cut. */
+const SETTLE_PX = 0.25;
+const PX_PER_RAD_1080P = 1080 / ((58 * Math.PI) / 180);
 const SEAT_HIGHLIGHT = 2.6;
 const SEAT_DIM = 0.16;
 
@@ -276,8 +283,10 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
   const probe = useRef({ mode: bloom, n: 0, done: false });
   const forceBlack = useRef(false);
   const callbacks = useRef({ onFirstFrame, onProbe, onSeatPick });
+  const frameLogRef = useRef<{ t: number; cpu: number; programs: number }[] | null>(null);
   const markerRef = useRef<THREE.Group>(null);
   const markerBase = useRef<THREE.Vector3 | null>(null);
+  const settle = useRef({ interacting: false, killed: false, prevPos: new THREE.Vector3(), prevTarget: new THREE.Vector3(), has: false });
 
   const aspect = size.width / Math.max(size.height, 1);
   const aspectRef = useRef(aspect);
@@ -337,11 +346,17 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
     controls.update();
     // A manual gesture cancels idle orbit and any camera flight in progress.
     const onStart = () => {
+      settle.current.interacting = true;
+      settle.current.killed = false;
       flight.current = null;
       idle.current = false;
       controls.autoRotate = false;
     };
+    const onEnd = () => {
+      settle.current.interacting = false;
+    };
     controls.addEventListener("start", onStart);
+    controls.addEventListener("end", onEnd);
     // Wheel/pinch zoom engagement for embedded viewers (see Props.captureWheel).
     const el = gl.domElement;
     controls.enableZoom = captureWheelRef.current;
@@ -358,6 +373,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       el.removeEventListener("pointerdown", engage);
       el.removeEventListener("pointerleave", release);
       controls.removeEventListener("start", onStart);
+      controls.removeEventListener("end", onEnd);
       controls.dispose();
       controlsRef.current = null;
     };
@@ -501,6 +517,25 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
 
   useEffect(() => () => composer.dispose(), [composer]);
 
+  // Shader warm-up: the selection marker is hidden until first use, so three.js would only compile its
+  // programs (and the render-target variants of everything) mid-flight on first selection. Compile now.
+  useEffect(() => {
+    const { gl, scene, camera } = get();
+    const marker = markerRef.current;
+    if (!marker) return;
+    const wasVisible = marker.visible;
+    marker.visible = true;
+    const prevRT = gl.getRenderTarget();
+    try {
+      gl.compile(scene, camera); // default framebuffer variant (glow off)
+      gl.setRenderTarget(composer.renderTarget1);
+      gl.compile(scene, camera); // render-target variant (glow on)
+    } finally {
+      gl.setRenderTarget(prevRT);
+      marker.visible = wasVisible;
+    }
+  }, [get, composer]);
+
   // --- debug / test hook (only with ?debug) ----------------------------------
   useEffect(() => {
     if (!debug) return;
@@ -582,6 +617,16 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       forceBlack: (v) => {
         forceBlack.current = v;
       },
+      frameLog: {
+        start: () => {
+          frameLogRef.current = [];
+        },
+        stop: () => {
+          const out = frameLogRef.current ?? [];
+          frameLogRef.current = null;
+          return out;
+        },
+      },
       setBloomKnee: (v) => {
         const pass = composer.passes.find((x) => x instanceof UnrealBloomPass) as UnrealBloomPass | undefined;
         if (pass) pass.materialHighPassFilter.uniforms.smoothWidth.value = v;
@@ -610,9 +655,28 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
     }
     if (controls) {
       controls.autoRotate = idle.current && !flight.current;
+      // OrbitControls damping is applied per FRAME, so the glide after letting go lasts longer on slow/busy
+      // devices and never reaches exactly zero (a permanent sub-pixel creep that makes thin neon lines crawl).
+      // Make it wall-clock based (same feel as 60 fps everywhere)...
+      controls.dampingFactor = 1 - Math.pow(1 - DAMPING_PER_60FPS_FRAME, Math.min(delta, 0.1) * 60);
       controls.update();
       // Clamp after update (not followed by a 2nd update: that would re-apply damping and escape the bounds).
       if (clampToBounds(camera.position, controls.target)) camera.lookAt(controls.target);
+      // ...and once the remaining glide is imperceptible, drop the residual instead of creeping forever.
+      const st = settle.current;
+      if (st.has && !st.interacting && !st.killed && !flight.current && !idle.current) {
+        const dist = Math.max(camera.position.distanceTo(controls.target), 0.5);
+        const px = ((camera.position.distanceTo(st.prevPos) + controls.target.distanceTo(st.prevTarget)) / dist) * PX_PER_RAD_1080P;
+        if (px < SETTLE_PX) {
+          controls.enableDamping = false;
+          controls.update(); // applies the leftover delta once and resets it
+          controls.enableDamping = true;
+          st.killed = true;
+        }
+      }
+      st.prevPos.copy(camera.position);
+      st.prevTarget.copy(controls.target);
+      st.has = true;
     }
     const mk = markerRef.current;
     if (mk?.visible) {
@@ -620,8 +684,10 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       mk.scale.setScalar(1 + Math.sin(t * 3.2) * 0.06);
       mk.children[1].scale.y = 1 + Math.sin(t * 2.1) * 0.08;
     }
+    const t0 = frameLogRef.current ? performance.now() : 0;
     if (bloomRef.current) composer.render(delta);
     else gl.render(scene, camera);
+    if (frameLogRef.current) frameLogRef.current.push({ t: t0, cpu: performance.now() - t0, programs: gl.info.programs?.length ?? 0 });
 
     frames.current++;
     if (frames.current === 1) callbacks.current.onFirstFrame();

@@ -90,6 +90,19 @@ const MATERIAL_TUNING: Record<string, Tune> = {
 
 const baseName = (name: string) => name.replace(/__2sided$/, "");
 
+/**
+ * Depth fighting fixes (found by scripts/audit-arena-geometry.mjs):
+ *  - the cyan/pink/warm neon strips are modelled as faces EXACTLY coincident (<0.1 mm) with the
+ *    structural face they decorate (e.g. T4_Neon_Tettoia_cyan on T4_Tettoia, *_Neon_Fronte on *_Sbalzo,
+ *    *_Neon_Scale on *_Scale). Which one wins each pixel then depends on depth-buffer rounding, i.e. on the
+ *    viewing angle. They are decals, so they are pulled slightly towards the camera.
+ *  - the glass panels have faces coincident with their steel frames (Vetro_T2/T3/T4 vs *_Telaio); the opaque
+ *    frame must win, so the glass is pushed slightly back.
+ * Offsets are a few depth units (~mm at arena distances): no visible displacement, no geometry change.
+ */
+const DECAL_NEON = /^Neon_(Pink|Cyan|Warm)$/;
+const PUSH_BACK = /^Glass_Shield$/;
+
 export type PreparedModel = {
   root: THREE.Object3D;
   seats: SeatInstanceIndex;
@@ -122,6 +135,16 @@ function tuneMaterial(mat: THREE.Material) {
   // gave open geometry (table felt, rim, neon strips, seat trim) its own
   // double-sided material. Do NOT force sides here.
   if (mat.transparent) mat.depthWrite = false;
+  const base = baseName(mat.name);
+  if (DECAL_NEON.test(base)) {
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = -2;
+    mat.polygonOffsetUnits = -4;
+  } else if (PUSH_BACK.test(base)) {
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = 2;
+    mat.polygonOffsetUnits = 4;
+  }
   mat.needsUpdate = true;
 }
 
@@ -150,6 +173,10 @@ function instanceRepeatedMeshes(root: THREE.Object3D, seats: SeatInstanceIndex, 
     const ids = meshes.map(seatIdOf);
     if (ids.every((id): id is SeatId => id !== null)) {
       inst.userData.seatIds = ids;
+      // Allocate the per-instance colour buffer now (all white = unchanged look). Otherwise the first
+      // selection/filter adds it later, which forces the seat shaders to recompile in the middle of a camera flight.
+      const white = new THREE.Color(1, 1, 1);
+      for (let i = 0; i < ids.length; i++) inst.setColorAt(i, white);
       seats.meshes.push(inst);
       ids.forEach((id, i) => {
         const list = seats.bySeat.get(id) ?? [];
