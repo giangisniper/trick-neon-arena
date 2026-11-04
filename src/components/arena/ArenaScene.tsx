@@ -13,10 +13,13 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { CAMERA_PRESETS, DEFAULT_PRESET } from "@/arena/presets";
 import { clampToBounds, flightPose, type Flight } from "./cameraRig";
 import { installHdrClamp } from "./hdr";
+import type { SeatInstanceIndex } from "./prepareModel";
+import type { SeatId } from "@/arena/seats";
 
 installHdrClamp();
 
-export type FlyRequest = { presetId: string; nonce: number };
+/** A camera flight: to a named preset, or to focus one seat. */
+export type FlyRequest = { presetId?: string; seatId?: SeatId; nonce: number };
 
 type Props = {
   model: THREE.Object3D;
@@ -32,6 +35,12 @@ type Props = {
    * so scrolling the page past an embedded viewer never gets trapped.
    */
   captureWheel: boolean;
+  seats: SeatInstanceIndex;
+  selectedSeatId: SeatId | null;
+  /** Seats passing the active filters (others are dimmed); null = no filter. */
+  matchIds: ReadonlySet<SeatId> | null;
+  /** A click/tap resolved to a seat id, or null if it hit anything else. */
+  onSeatPick: (id: SeatId | null) => void;
   /** Called once, after the first frame was actually rendered. */
   onFirstFrame: () => void;
   /** Reports whether the final canvas output is entirely black (checked a few frames after start / mode change). */
@@ -159,6 +168,23 @@ function Sky() {
   );
 }
 
+/** Selection marker: a floor ring and a soft light column. One shared object, repositioned on selection. */
+function SeatMarker({ groupRef, royal }: { groupRef: React.RefObject<THREE.Group | null>; royal: boolean }) {
+  const color = royal ? "#f5b942" : "#19d3ff";
+  return (
+    <group ref={groupRef} visible={false}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.04, 0]} renderOrder={5}>
+        <ringGeometry args={[0.5, 0.64, 48]} />
+        <meshBasicMaterial color={color} toneMapped={false} transparent opacity={0.95} depthWrite={false} blending={THREE.AdditiveBlending} />
+      </mesh>
+      <mesh position={[0, 1.2, 0]} renderOrder={5}>
+        <cylinderGeometry args={[0.5, 0.5, 2.4, 24, 1, true]} />
+        <meshBasicMaterial color={color} toneMapped={false} transparent opacity={0.16} depthWrite={false} side={THREE.DoubleSide} blending={THREE.AdditiveBlending} />
+      </mesh>
+    </group>
+  );
+}
+
 type ArenaDebug = {
   setView: (p: number[], t: number[]) => void;
   pose: (from: string, to: string, t: number) => void;
@@ -169,6 +195,15 @@ type ArenaDebug = {
   restoreContext: () => void;
   state: () => { pos: number[]; target: number[]; bloom: boolean };
   forceBlack: (v: boolean) => void;
+  setBloomKnee: (v: number) => void;
+  seatsInfo: () => {
+    meshes: { name: string; count: number; material: string }[];
+    seatCount: number;
+    royalIds: string[];
+    parts: Record<string, number>;
+  };
+  seatPos: (id: string) => number[] | null;
+  seatScreen: (id: string) => { x: number; y: number; visible: boolean } | null;
 };
 
 /**
@@ -190,7 +225,43 @@ function canvasIsBlack(gl: THREE.WebGLRenderer): boolean {
   return true;
 }
 
-export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, captureWheel, onFirstFrame, onProbe, debug }: Props) {
+const _m = new THREE.Matrix4();
+const _p = new THREE.Vector3();
+
+/** World position of a seat, read from its first instance matrix (the source of truth for rendering). */
+function seatWorldPosition(seats: SeatInstanceIndex, id: SeatId, out = new THREE.Vector3()): THREE.Vector3 | null {
+  const ref = seats.bySeat.get(id)?.[0];
+  if (!ref) return null;
+  ref.mesh.getMatrixAt(ref.index, _m);
+  return out.setFromMatrixPosition(_m);
+}
+
+/** Camera pose that looks at a seat from slightly above, from the side of the table. */
+function seatFocusPose(p: THREE.Vector3): { pos: [number, number, number]; target: [number, number, number] } {
+  const len = Math.hypot(p.x, p.z);
+  const ix = len > 0.5 ? -p.x / len : 0;
+  const iz = len > 0.5 ? -p.z / len : 1;
+  return { pos: [p.x + ix * 3.4, p.y + 2.3, p.z + iz * 3.4], target: [p.x, p.y + 0.45, p.z] };
+}
+
+/** Writes per-instance colours: selected seat bright, non-matching seats dim, others untouched (white). */
+function applySeatColors(seats: SeatInstanceIndex, matchIds: ReadonlySet<SeatId> | null, selectedId: SeatId | null) {
+  const c = new THREE.Color();
+  for (const mesh of seats.meshes) {
+    const ids = mesh.userData.seatIds as SeatId[];
+    if (!mesh.instanceColor && !matchIds && !selectedId) continue; // nothing to show: don't allocate the colour buffer
+    for (let i = 0; i < ids.length; i++) {
+      const v = ids[i] === selectedId ? SEAT_HIGHLIGHT : matchIds && !matchIds.has(ids[i]) ? SEAT_DIM : 1;
+      mesh.setColorAt(i, c.setScalar(v));
+    }
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+const SEAT_HIGHLIGHT = 2.6;
+const SEAT_DIM = 0.16;
+
+export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, captureWheel, seats, selectedSeatId, matchIds, onSeatPick, onFirstFrame, onProbe, debug }: Props) {
   const { gl, scene, camera, size } = useThree();
   // Effects mutate three.js objects owned by R3F's store; read them through
   // get() so the mutation isn't attributed to values returned from a hook.
@@ -204,7 +275,9 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
   const frames = useRef(0);
   const probe = useRef({ mode: bloom, n: 0, done: false });
   const forceBlack = useRef(false);
-  const callbacks = useRef({ onFirstFrame, onProbe });
+  const callbacks = useRef({ onFirstFrame, onProbe, onSeatPick });
+  const markerRef = useRef<THREE.Group>(null);
+  const markerBase = useRef<THREE.Vector3 | null>(null);
 
   const aspect = size.width / Math.max(size.height, 1);
   const aspectRef = useRef(aspect);
@@ -213,7 +286,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
     bloomRef.current = bloom;
     aspectRef.current = aspect;
     captureWheelRef.current = captureWheel;
-    callbacks.current = { onFirstFrame, onProbe };
+    callbacks.current = { onFirstFrame, onProbe, onSeatPick };
   });
 
   // --- scene globals: background, fog, image based lighting -----------------
@@ -304,20 +377,33 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
   // Preset flights.
   useEffect(() => {
     if (fly.nonce === 0) return;
-    const preset = CAMERA_PRESETS.find((p) => p.id === fly.presetId);
     const controls = controlsRef.current;
-    if (!preset || !controls) return;
+    if (!controls) return;
+    let to: { pos: [number, number, number]; target: [number, number, number] } | null = null;
+    if (fly.seatId) {
+      const p = seatWorldPosition(seats, fly.seatId);
+      if (p) {
+        to = seatFocusPose(p);
+        presetRef.current = "seat";
+      }
+    } else {
+      const preset = CAMERA_PRESETS.find((p) => p.id === fly.presetId);
+      if (preset) {
+        to = { pos: preset.position(aspectRef.current), target: preset.target };
+        presetRef.current = preset.id;
+      }
+    }
+    if (!to) return;
     const { camera } = get();
-    presetRef.current = preset.id;
     idle.current = false;
     controls.autoRotate = false;
     flight.current = {
       from: { pos: camera.position.toArray() as [number, number, number], target: controls.target.toArray() as [number, number, number] },
-      to: { pos: preset.position(aspectRef.current), target: preset.target },
+      to,
       duration: 1.7,
       elapsed: 0,
     };
-  }, [fly, get]);
+  }, [fly, get, seats]);
 
   // Keep the overview framed correctly when the viewport changes shape (until the visitor takes over).
   useEffect(() => {
@@ -327,6 +413,70 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
     camera.position.set(...DEFAULT_PRESET.position(aspect));
     controls.update();
   }, [aspect, get]);
+
+  // --- seat visuals: dim non-matching seats, brighten the selected one (instance colours, no extra draws)
+  useEffect(() => {
+    applySeatColors(seats, matchIds, selectedSeatId);
+  }, [seats, matchIds, selectedSeatId]);
+
+  // Marker position follows the selection.
+  useEffect(() => {
+    markerBase.current = selectedSeatId ? seatWorldPosition(seats, selectedSeatId) : null;
+    if (markerRef.current) markerRef.current.visible = !!markerBase.current;
+    if (markerBase.current && markerRef.current) markerRef.current.position.copy(markerBase.current);
+  }, [seats, selectedSeatId]);
+
+  // Picking: a short, still tap/click raycasts once against the arena; drags (orbit/pan) never pick.
+  useEffect(() => {
+    const { gl } = get();
+    const el = gl.domElement;
+    const ray = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    let down: { x: number; y: number; t: number } | null = null;
+    let multi = false;
+    const pointers = new Set<number>();
+    const onDown = (e: PointerEvent) => {
+      pointers.add(e.pointerId);
+      if (pointers.size > 1) multi = true;
+      else down = { x: e.clientX, y: e.clientY, t: performance.now() };
+    };
+    const onUp = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      const d = down;
+      if (pointers.size === 0) {
+        const wasMulti = multi;
+        multi = false;
+        if (d && !wasMulti && e.button === 0 && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 7 && performance.now() - d.t < 600) {
+          const r = el.getBoundingClientRect();
+          ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+          const { camera } = get();
+          ray.setFromCamera(ndc, camera);
+          // Skip see-through glass so seats behind the safety shields stay selectable.
+          const hit = ray
+            .intersectObjects(model.children, true)
+            .find((h) => !(h.object as THREE.Mesh).material || !((h.object as THREE.Mesh).material as THREE.Material).transparent);
+          const ids = hit?.object.userData.seatIds as SeatId[] | undefined;
+          callbacks.current.onSeatPick(hit && ids && hit.instanceId !== undefined ? (ids[hit.instanceId] ?? null) : null);
+        }
+        down = null;
+      }
+    };
+    const onCancel = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      if (!pointers.size) {
+        down = null;
+        multi = false;
+      }
+    };
+    el.addEventListener("pointerdown", onDown);
+    el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onCancel);
+    return () => {
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onCancel);
+    };
+  }, [get, model]);
 
   // --- post processing -------------------------------------------------------
   const composer = useMemo(() => {
@@ -408,8 +558,33 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       // getExtension() returns null on a lost context, so grab it up front.
       loseContext: () => loseExt?.loseContext(),
       restoreContext: () => loseExt?.restoreContext(),
+      seatsInfo: () => {
+        const parts: Record<string, number> = {};
+        seats.bySeat.forEach((refs) => {
+          parts[String(refs.length)] = (parts[String(refs.length)] ?? 0) + 1;
+        });
+        return {
+          meshes: seats.meshes.map((m) => ({ name: m.name, count: m.count, material: (m.material as THREE.Material).name })),
+          seatCount: seats.bySeat.size,
+          royalIds: [...seats.bySeat.keys()].filter((k) => k.startsWith("ROYAL")).sort(),
+          parts,
+        };
+      },
+      seatPos: (id) => seatWorldPosition(seats, id)?.toArray() ?? null,
+      seatScreen: (id) => {
+        const p = seatWorldPosition(seats, id);
+        if (!p) return null;
+        const { camera, gl } = get();
+        _p.copy(p).add(new THREE.Vector3(0, 0.45, 0)).project(camera);
+        const r = gl.domElement.getBoundingClientRect();
+        return { x: r.left + ((_p.x + 1) / 2) * r.width, y: r.top + ((1 - _p.y) / 2) * r.height, visible: _p.z < 1 && Math.abs(_p.x) < 1 && Math.abs(_p.y) < 1 };
+      },
       forceBlack: (v) => {
         forceBlack.current = v;
+      },
+      setBloomKnee: (v) => {
+        const pass = composer.passes.find((x) => x instanceof UnrealBloomPass) as UnrealBloomPass | undefined;
+        if (pass) pass.materialHighPassFilter.uniforms.smoothWidth.value = v;
       },
       state: () => {
         const { camera } = get();
@@ -419,7 +594,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
     return () => {
       delete w.__arena;
     };
-  }, [debug, get, model]);
+  }, [debug, get, model, seats, composer]);
 
   // --- frame loop ------------------------------------------------------------
   useFrame((_, delta) => {
@@ -439,6 +614,12 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       // Clamp after update (not followed by a 2nd update: that would re-apply damping and escape the bounds).
       if (clampToBounds(camera.position, controls.target)) camera.lookAt(controls.target);
     }
+    const mk = markerRef.current;
+    if (mk?.visible) {
+      const t = performance.now() / 1000;
+      mk.scale.setScalar(1 + Math.sin(t * 3.2) * 0.06);
+      mk.children[1].scale.y = 1 + Math.sin(t * 2.1) * 0.08;
+    }
     if (bloomRef.current) composer.render(delta);
     else gl.render(scene, camera);
 
@@ -457,6 +638,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       <Sky />
       <Lights lowPower={lowPower} />
       <primitive object={model} />
+      <SeatMarker groupRef={markerRef} royal={!!selectedSeatId?.startsWith("ROYAL")} />
     </>
   );
 }

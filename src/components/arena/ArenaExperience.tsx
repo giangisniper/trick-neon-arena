@@ -1,11 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import * as THREE from "three";
 import ArenaScene, { type FlyRequest } from "./ArenaScene";
 import { CAMERA_PRESETS, DEFAULT_PRESET } from "@/arena/presets";
 import { useArenaModel } from "./useArenaModel";
+import { useSeatManifest } from "./useSeatManifest";
+import { SeatDetails, SeatExplorerPanel } from "./SeatExplorer";
+import { emptyFilters, matchingSeatIds, type SeatFilters } from "@/arena/seatFilters";
+import { unclaimedSeatStates, type SeatId } from "@/arena/seats";
 import WebGLFallback from "@/components/ui/WebGLFallback";
 import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import StatusPanel from "@/components/ui/StatusPanel";
@@ -32,8 +36,32 @@ export default function ArenaExperience({ active, variant, onReady }: Props) {
   const [debug] = useState(() => new URLSearchParams(window.location.search).has("debug"));
   const load = useArenaModel(webgl);
   const [bloom, setBloom] = useState(true);
-  const [activePreset, setActivePreset] = useState(DEFAULT_PRESET.id);
+  const [activePreset, setActivePreset] = useState<string | null>(DEFAULT_PRESET.id);
   const [fly, setFly] = useState<FlyRequest>({ presetId: DEFAULT_PRESET.id, nonce: 0 });
+
+  // --- seat explorer (selection, search, filters). Seat STATE comes from a source; today nothing is claimed.
+  const states = unclaimedSeatStates;
+  const [explorerOpen, setExplorerOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState<SeatId | null>(null);
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<SeatFilters>(emptyFilters);
+  const [manifestAttempt, setManifestAttempt] = useState(0);
+  const manifest = useSeatManifest(explorerOpen || selectedId !== null, manifestAttempt);
+  const matchIds = useMemo(
+    () => (manifest.status === "ready" ? matchingSeatIds(manifest.manifest.seats, filters, states) : null),
+    [manifest, filters, states],
+  );
+  const selectedSeat = useMemo(
+    () => (manifest.status === "ready" && selectedId ? (manifest.manifest.seats.find((s) => s.id === selectedId) ?? null) : null),
+    [manifest, selectedId],
+  );
+  const selectSeat = useCallback((id: SeatId | null) => {
+    setSelectedId(id);
+    if (id) {
+      setActivePreset(null);
+      setFly((f) => ({ seatId: id, nonce: f.nonce + 1 }));
+    }
+  }, []);
   const [contextLost, setContextLost] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [tabVisible, setTabVisible] = useState(true);
@@ -125,6 +153,10 @@ export default function ArenaExperience({ active, variant, onReady }: Props) {
     setActivePreset(id);
     setFly((f) => ({ presetId: id, nonce: f.nonce + 1 }));
   }, []);
+  const clearAndOverview = useCallback(() => {
+    setSelectedId(null);
+    goTo(DEFAULT_PRESET.id);
+  }, [goTo]);
 
   // Model is ready and the view is supposed to be running, yet no frame arrived: say so instead of staying blank.
   const waitingForFrame = load.status === "ready" && active && tabVisible && !started;
@@ -169,7 +201,7 @@ export default function ArenaExperience({ active, variant, onReady }: Props) {
           aria-label="Interactive 3D Neon Arena"
         >
           {load.status === "ready" && (
-            <ArenaScene model={load.model.root} bloom={bloom} lowPower={lowPower} fly={fly} idleOrbit captureWheel={variant === "page" || expanded} onFirstFrame={onFirstFrame} onProbe={onProbe} debug={debug} />
+            <ArenaScene model={load.model.root} bloom={bloom} lowPower={lowPower} fly={fly} idleOrbit captureWheel={variant === "page" || expanded} seats={load.model.seats} selectedSeatId={selectedId} matchIds={matchIds} onSeatPick={selectSeat} onFirstFrame={onFirstFrame} onProbe={onProbe} debug={debug} />
           )}
         </Canvas>
         </ErrorBoundary>
@@ -177,7 +209,7 @@ export default function ArenaExperience({ active, variant, onReady }: Props) {
 
       {/* top-left: instructions */}
       <div className="pointer-events-none absolute left-0 top-0 p-3 sm:p-4">
-        <p className="rounded-md bg-black/45 px-2.5 py-1.5 text-[11px] leading-4 text-white/70 backdrop-blur-sm sm:text-xs">
+        <p className={`rounded-md bg-black/45 px-2.5 py-1.5 text-[11px] leading-4 text-white/70 backdrop-blur-sm sm:text-xs ${explorerOpen || selectedId ? "max-sm:hidden" : ""}`}>
           {lowPower
             ? "Drag to look · pinch to zoom · two fingers to pan"
             : variant === "page" || expanded
@@ -197,6 +229,9 @@ export default function ArenaExperience({ active, variant, onReady }: Props) {
 
       {/* top-right: view controls */}
       <div className="absolute right-0 top-0 flex gap-2 p-3 sm:p-4">
+        <button type="button" onClick={() => setExplorerOpen((o) => !o)} aria-pressed={explorerOpen} className={`${ctrlBtn} ${explorerOpen ? "!border-cyan-300/70 !text-cyan-100" : ""}`}>
+          Seats
+        </button>
         <button type="button" onClick={() => goTo(DEFAULT_PRESET.id)} className={ctrlBtn}>
           Reset camera
         </button>
@@ -204,6 +239,29 @@ export default function ArenaExperience({ active, variant, onReady }: Props) {
           {expanded ? "Exit fullscreen" : "Fullscreen"}
         </button>
       </div>
+
+      {explorerOpen && (
+        <SeatExplorerPanel
+          manifest={manifest}
+          onRetry={() => setManifestAttempt((a) => a + 1)}
+          states={states}
+          query={query}
+          onQuery={setQuery}
+          filters={filters}
+          onFilters={setFilters}
+          matchIds={matchIds}
+          selected={selectedSeat}
+          onSelect={selectSeat}
+          onClear={() => setSelectedId(null)}
+          onOverview={clearAndOverview}
+          onClose={() => setExplorerOpen(false)}
+        />
+      )}
+      {!explorerOpen && selectedSeat && (
+        <div className="absolute bottom-[7.4rem] left-2 z-10 w-[min(19rem,calc(100%-1rem))]">
+          <SeatDetails seat={selectedSeat} states={states} onClear={() => setSelectedId(null)} onOverview={clearAndOverview} compact />
+        </div>
+      )}
 
       <nav
         aria-label="Arena camera presets"

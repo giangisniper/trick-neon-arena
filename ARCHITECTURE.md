@@ -64,6 +64,20 @@ public/
    one-sided and open ones get a `__2sided` material clone,
 4. writes the seat manifest and asserts 792 regular + 8 royal seats.
 
+## Seat Explorer
+
+- **Data (pure TS, `src/arena/`)**: `seats.ts` (types), `seatFilters.ts` (filter + search logic). Three separate
+  concepts: **category** (regular/royal, fixed by geometry), **status** (available/claimed/activated) and **owner**
+  (nickname, faction, avatarRef, claimedAt, activatedAt; optional). Today every seat is `available` with no owner
+  (`unclaimedSeatStates`); a future backend only has to implement `SeatStateSource`.
+- **Seat id -> instance mapping**: ids are GLB node names. While instancing (`prepareModel.ts`) the id of each
+  instance is read from its node hierarchy and stored in `InstancedMesh.userData.seatIds[i]`; `SeatInstanceIndex.bySeat`
+  is the inverse (id -> `{mesh, index}` per part; each seat has 2 parts: fabric+trim, or leather+metal for Royal).
+  Picking raycasts once on a still click/tap and maps `hit.instanceId` through that array. No per-seat objects exist.
+- **Highlight / filters** use per-instance colours (selected bright, non-matching dim) plus one shared marker object:
+  no additional draw calls per seat.
+- **Verification**: `node scripts/verify-arena-seats.mjs` checks manifest <-> original GLB <-> rooftop GLB (800 seats).
+
 ### Adding more seating later (not implemented)
 
 Extra rings must not require editing the original GLB: describe them as `SeatRingDefinition`

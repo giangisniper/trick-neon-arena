@@ -1,4 +1,25 @@
 import * as THREE from "three";
+import type { SeatId } from "@/arena/seats";
+
+/** GLB node names that identify a seat (same patterns as scripts/build-arena-variants.mjs). */
+const SEAT_NODE = /^(T\d-[A-Z]{1,2}-B\d+-R\d+-S\d+|ROYAL-\d+)$/;
+
+/** One drawable part (an InstancedMesh) of a seat; a seat has one entry per part (e.g. fabric + trim). */
+export type SeatInstanceRef = { mesh: THREE.InstancedMesh; index: number };
+
+/**
+ * seat id <-> instance mapping. `mesh.userData.seatIds[i]` is the seat drawn by instance i of that
+ * mesh, and `bySeat` is the inverse. Built once from the GLB node names at load time.
+ */
+export type SeatInstanceIndex = {
+  meshes: THREE.InstancedMesh[];
+  bySeat: Map<SeatId, SeatInstanceRef[]>;
+};
+
+const seatIdOf = (o: THREE.Object3D): SeatId | null => {
+  for (let n: THREE.Object3D | null = o; n; n = n.parent) if (SEAT_NODE.test(n.name)) return n.name;
+  return null;
+};
 
 /**
  * Viewer-side adjustments for the exported GLB. The asset itself is never
@@ -71,6 +92,7 @@ const baseName = (name: string) => name.replace(/__2sided$/, "");
 
 export type PreparedModel = {
   root: THREE.Object3D;
+  seats: SeatInstanceIndex;
   stats: { drawCalls: number; triangles: number; instanced: number; nodes: number };
   dispose: () => void;
 };
@@ -107,7 +129,7 @@ function tuneMaterial(mat: THREE.Material) {
  * Collapses many meshes that share one geometry + material into a single
  * InstancedMesh (the hall has ~790 identical seats = ~1600 draw calls).
  */
-function instanceRepeatedMeshes(root: THREE.Object3D, minCount = 8): number {
+function instanceRepeatedMeshes(root: THREE.Object3D, seats: SeatInstanceIndex, minCount = 8): number {
   root.updateMatrixWorld(true);
   const groups = new Map<string, THREE.Mesh[]>();
   root.traverse((o) => {
@@ -124,6 +146,17 @@ function instanceRepeatedMeshes(root: THREE.Object3D, minCount = 8): number {
     const inst = new THREE.InstancedMesh(first.geometry, first.material, meshes.length);
     inst.name = `${first.name || "instanced"}_x${meshes.length}`;
     meshes.forEach((m, i) => inst.setMatrixAt(i, m.matrixWorld));
+    // Seat bookkeeping: instance i -> seat id (resolved from the node hierarchy BEFORE removal).
+    const ids = meshes.map(seatIdOf);
+    if (ids.every((id): id is SeatId => id !== null)) {
+      inst.userData.seatIds = ids;
+      seats.meshes.push(inst);
+      ids.forEach((id, i) => {
+        const list = seats.bySeat.get(id) ?? [];
+        list.push({ mesh: inst, index: i });
+        seats.bySeat.set(id, list);
+      });
+    }
     inst.instanceMatrix.needsUpdate = true;
     inst.computeBoundingSphere();
     inst.matrixAutoUpdate = false;
@@ -161,7 +194,8 @@ export function prepareModel(gltfScene: THREE.Group): PreparedModel {
     });
   });
 
-  const instanced = instanceRepeatedMeshes(root);
+  const seats: SeatInstanceIndex = { meshes: [], bySeat: new Map() };
+  const instanced = instanceRepeatedMeshes(root, seats);
 
   // Static scene: freeze matrices and compute stats.
   let drawCalls = 0;
@@ -181,6 +215,7 @@ export function prepareModel(gltfScene: THREE.Group): PreparedModel {
 
   return {
     root,
+    seats,
     stats: { drawCalls, triangles: Math.round(triangles), instanced, nodes },
     dispose: () => {
       const geos = new Set<THREE.BufferGeometry>();

@@ -28,7 +28,7 @@ export const ARENA_CAMERA_BOUNDS = {
   outerRadius: 36,
   outerRampMetres: 6,
   /** Orbit/pan target is kept inside this cylinder. */
-  target: { maxRadius: 17, minY: 0, maxY: 14 },
+  target: { maxRadius: 22, minY: 0, maxY: 14 },
 } as const;
 
 /** Allowed horizontal radius at camera height y: inside the walls, widening above the roofline. */
