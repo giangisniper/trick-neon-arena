@@ -84,8 +84,32 @@ function buildSeatManifest(json) {
 // ------------------------------------------------------------------ variant --
 function buildVariant(name, v, glb) {
   const json = structuredClone(glb.json);
-  const bin = glb.bin;
+  const bin = Buffer.from(glb.bin); // private copy: geometry edits below must never touch the source buffer
   const report = { removed: [], doubleSidedPrims: [] };
+
+  // 0. glass embedding: move the top face of each glass panel into its steel rail (see config reason)
+  if (v.glassEmbed) {
+    const re = new RegExp(v.glassEmbed.meshPattern);
+    const dy = v.glassEmbed.intoFrameMetres;
+    report.embedded = [];
+    for (const node of json.nodes) {
+      if (node.mesh == null || !re.test(node.name)) continue;
+      for (const prim of json.meshes[node.mesh].primitives) {
+        const acc = json.accessors[prim.attributes.POSITION];
+        const bv = json.bufferViews[acc.bufferView];
+        const base = (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+        const stride = bv.byteStride ?? 12;
+        const top = acc.max[1];
+        let moved = 0;
+        for (let i = 0; i < acc.count; i++) {
+          const o = base + i * stride + 4;
+          if (Math.abs(bin.readFloatLE(o) - top) < 1e-5) { bin.writeFloatLE(bin.readFloatLE(o) + dy, o); moved++; }
+        }
+        acc.max[1] = top + dy;
+        report.embedded.push(`${node.name}: ${moved} top vertices raised ${dy * 1000} mm`);
+      }
+    }
+  }
 
   // 1. node removal
   const rules = v.removeNodes.map((r) => ({ ...r, re: new RegExp(r.pattern) }));
@@ -187,6 +211,7 @@ for (const [name, v] of Object.entries(config.variants)) {
   const res = buildVariant(name, v, glb);
   console.log(`\n[${name}] -> ${v.output}: ${res.bytes} B, ${res.nodes} nodes, ${res.meshes} meshes, ${res.materials} materials`);
   console.log(`  removed ${res.report.removed.length}: ${res.report.removed.join(", ")}`);
+  if (res.report.embedded) console.log(`  glass embedded into rails: ${res.report.embedded.join("; ")}`);
   console.log(`  double-sided (open geometry): ${res.report.doubleSidedPrims.join("; ")}`);
 }
 const manifest = buildSeatManifest(glb.json);

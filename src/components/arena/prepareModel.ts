@@ -96,12 +96,10 @@ const baseName = (name: string) => name.replace(/__2sided$/, "");
  *    structural face they decorate (e.g. T4_Neon_Tettoia_cyan on T4_Tettoia, *_Neon_Fronte on *_Sbalzo,
  *    *_Neon_Scale on *_Scale). Which one wins each pixel then depends on depth-buffer rounding, i.e. on the
  *    viewing angle. They are decals, so they are pulled slightly towards the camera.
- *  - the glass panels have faces coincident with their steel frames (Vetro_T2/T3/T4 vs *_Telaio); the opaque
- *    frame must win, so the glass is pushed slightly back.
  * Offsets are a few depth units (~mm at arena distances): no visible displacement, no geometry change.
+ * (Glass is NOT offset: measured, the glass/frame contact is not what flickers; see GlassSorter below.)
  */
 const DECAL_NEON = /^Neon_(Pink|Cyan|Warm)$/;
-const PUSH_BACK = /^Glass_Shield$/;
 
 export type PreparedModel = {
   root: THREE.Object3D;
@@ -140,10 +138,6 @@ function tuneMaterial(mat: THREE.Material) {
     mat.polygonOffset = true;
     mat.polygonOffsetFactor = -2;
     mat.polygonOffsetUnits = -4;
-  } else if (PUSH_BACK.test(base)) {
-    mat.polygonOffset = true;
-    mat.polygonOffsetFactor = 2;
-    mat.polygonOffsetUnits = 4;
   }
   mat.needsUpdate = true;
 }

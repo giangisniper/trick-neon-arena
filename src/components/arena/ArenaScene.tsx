@@ -197,6 +197,10 @@ type ArenaDebug = {
   forceBlack: (v: boolean) => void;
   setBloomKnee: (v: number) => void;
   /** Per-frame application-side render time (ms) + shader program count; used to attribute transition hitches. */
+  /** Number of frames rendered so far (lets test harnesses wait for fresh frames). */
+  frames: () => number;
+  /** Diagnostic glass render variants (debug only). */
+  glassVariant: (name: string) => string;
   frameLog: { start: () => void; stop: () => { t: number; cpu: number; programs: number }[] };
   seatsInfo: () => {
     meshes: { name: string; count: number; material: string }[];
@@ -498,7 +502,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
   const composer = useMemo(() => {
     const rt = new THREE.WebGLRenderTarget(size.width, size.height, {
       type: THREE.HalfFloatType,
-      samples: lowPower ? 2 : 4,
+      samples: debug ? Number(new URLSearchParams(window.location.search).get("samples") ?? (lowPower ? 2 : 4)) : lowPower ? 2 : 4,
     });
     const c = new EffectComposer(gl, rt);
     c.addPass(new RenderPass(scene, camera));
@@ -617,6 +621,34 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       forceBlack: (v) => {
         forceBlack.current = v;
       },
+      frames: () => frames.current,
+      glassVariant: (name) => {
+        const glassMeshes: THREE.Mesh[] = [];
+        model.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh && !(m as THREE.InstancedMesh).isInstancedMesh && /^Glass_Shield/.test((m.material as THREE.Material).name)) glassMeshes.push(m);
+        });
+        const mats = new Set(glassMeshes.map((m) => m.material as THREE.MeshStandardMaterial));
+        if (name === "hidden") glassMeshes.forEach((m) => (m.visible = false));
+        if (name === "depthwrite") mats.forEach((m) => { m.depthWrite = true; m.needsUpdate = true; });
+        if (name === "front") mats.forEach((m) => { m.side = THREE.FrontSide; m.needsUpdate = true; });
+        if (name === "frontalpha") {
+          // single layer with the opacity of the two stacked layers it replaces: 1-(1-a)^2
+          mats.forEach((m) => { m.side = THREE.FrontSide; m.opacity = 1 - (1 - m.opacity) ** 2; m.needsUpdate = true; });
+        }
+        if (name === "nooffset") mats.forEach((m) => { m.polygonOffset = false; m.needsUpdate = true; });
+        if (name === "unembed") {
+          // revert the build-time fix: move the top 20 mm of the T2/T3/T4 panels back to the (coplanar) rail underside
+          glassMeshes.filter((m) => /^Vetro_T\d$/.test(m.name)).forEach((m) => {
+            const pos = m.geometry.attributes.position;
+            let hi = -Infinity;
+            for (let i = 0; i < pos.count; i++) hi = Math.max(hi, pos.getY(i));
+            for (let i = 0; i < pos.count; i++) if (Math.abs(pos.getY(i) - hi) < 1e-4) pos.setY(i, hi - 0.02);
+            pos.needsUpdate = true;
+          });
+        }
+        return `${name}: ${glassMeshes.length} glass meshes`;
+      },
       frameLog: {
         start: () => {
           frameLogRef.current = [];
@@ -636,6 +668,9 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
         return { pos: camera.position.toArray(), target: controlsRef.current?.target.toArray() ?? [], bloom: bloomRef.current };
       },
     };
+    // On-device A/B without a rebuild: ?debug&glassvariant=hidden|depthwrite|front|frontalpha|unembed
+    const gv = new URLSearchParams(window.location.search).get("glassvariant");
+    if (gv) w.__arena.glassVariant(gv);
     return () => {
       delete w.__arena;
     };

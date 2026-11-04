@@ -78,6 +78,14 @@ public/
   no additional draw calls per seat.
 - **Verification**: `node scripts/verify-arena-seats.mjs` checks manifest <-> original GLB <-> rooftop GLB (800 seats).
 
+## Glass
+
+Glass = four alpha-blended meshes (`Vetro_T2/T3/T4` rings + `Vetro_Royal`), thin 25 mm boxes, `depthWrite` off.
+Each T2–T4 panel hung exactly flush (0 mm) under its steel top rail (`Vetro_Tn_Telaio`): coplanar faces, whose
+depth winner depends on the GPU. `build-arena-variants.mjs` (`glassEmbed` in the config) now moves each panel's top
+20 mm into the rail volume; `scripts/audit-glass.mjs` verifies all 84 panels overlap their rail with no coplanar
+contact. Debug A/B on a device: `?debug&glassvariant=unembed|hidden|depthwrite|front|frontalpha` (also `&samples=2|4`).
+
 ### Adding more seating later (not implemented)
 
 Extra rings must not require editing the original GLB: describe them as `SeatRingDefinition`
