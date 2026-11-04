@@ -270,11 +270,13 @@ function TowerScene({ selectedId, onSelect, labelRef }: SceneProps) {
 }
 
 export default function TowerCanvas({
+  onReady,
   running,
   selectedId,
   onSelect,
   labelRef,
-}: SceneProps & { running: boolean }) {
+}: SceneProps & { running: boolean; onReady?: () => void }) {
+  useEffect(() => onReady?.(), [onReady]);
   return (
     <Canvas
       // Render on demand only: no continuous loop for the tower.

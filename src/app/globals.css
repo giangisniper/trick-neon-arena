@@ -68,3 +68,11 @@ body {
 .beacon {
   animation: beacon 3.2s ease-in-out infinite;
 }
+
+/* Revealed only if hydration never removes it (see HydrationHint). */
+@keyframes hint-in {
+  to { opacity: 1; }
+}
+.hydration-hint {
+  animation: hint-in 0.4s ease 10s forwards;
+}

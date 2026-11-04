@@ -48,7 +48,7 @@ export function useArenaModel(enabled: boolean): LoadState {
         }
       },
       (e) => {
-        if (!cancelled) setState({ status: "error", message: e instanceof Error ? e.message : "Failed to load model" });
+        if (!cancelled) setState({ status: "error", message: `${ARENA_MODEL_URL}: ${e instanceof Error ? e.message : "request failed"}` });
       },
     );
     return () => {

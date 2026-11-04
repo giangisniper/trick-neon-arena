@@ -1,8 +1,10 @@
 "use client";
 
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import TowerCanvas from "./TowerLoader";
 import WebGLFallback from "@/components/ui/WebGLFallback";
+import ErrorBoundary from "@/components/ui/ErrorBoundary";
+import StatusPanel from "@/components/ui/StatusPanel";
 import { useViewportState } from "@/components/ui/useViewportState";
 import { isWebGLAvailable } from "@/lib/webgl";
 import { ACCENT_HEX, TOWER_FLOORS, TOWER_LAYOUT, TOWER_ROOFTOP } from "@/config/tower";
@@ -19,6 +21,14 @@ export default function TowerSection() {
   const webgl = useSyncExternalStore(noop, isWebGLAvailable, () => true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const labelRef = useRef<HTMLDivElement>(null);
+  const [towerReady, setTowerReady] = useState(false);
+  const [towerSlow, setTowerSlow] = useState(false);
+  const onReady = useCallback(() => setTowerReady(true), []);
+  useEffect(() => {
+    if (!everNear || towerReady) return;
+    const t = window.setTimeout(() => setTowerSlow(true), 15000);
+    return () => window.clearTimeout(t);
+  }, [everNear, towerReady]);
 
   const floorsTopDown = [...TOWER_FLOORS].reverse();
   const selectedFloor = TOWER_FLOORS.find((f) => f.id === selectedId) ?? null;
@@ -42,8 +52,28 @@ export default function TowerSection() {
             className="relative h-[480px] overflow-hidden rounded-2xl border border-white/10 bg-[radial-gradient(ellipse_at_50%_20%,rgba(155,92,255,0.22),transparent_55%),linear-gradient(#0a0820,#04040a)] sm:h-[620px]"
           >
             {webgl ? (
-              everNear && (
-                <TowerCanvas running={visible && near} selectedId={selectedId} onSelect={setSelectedId} labelRef={labelRef} />
+              towerSlow && !towerReady ? (
+                <StatusPanel
+                  tone="error"
+                  title="The tower view is taking too long"
+                  detail="The 3D scripts did not finish loading. The level list still works."
+                  actions={[{ label: "Reload page", onClick: () => window.location.reload() }]}
+                />
+              ) : everNear ? (
+                <ErrorBoundary
+                  fallback={(error, retry) => (
+                    <StatusPanel
+                      tone="error"
+                      title="The tower view could not start"
+                      detail={error.message}
+                      actions={[{ label: "Try again", onClick: retry }]}
+                    />
+                  )}
+                >
+                  <TowerCanvas onReady={onReady} running={visible && near} selectedId={selectedId} onSelect={setSelectedId} labelRef={labelRef} />
+                </ErrorBoundary>
+              ) : (
+                <StatusPanel tone="loading" title="Tower view loads as you scroll" />
               )
             ) : (
               <WebGLFallback title="Neon Tower" />

@@ -32,6 +32,10 @@ type Props = {
    * so scrolling the page past an embedded viewer never gets trapped.
    */
   captureWheel: boolean;
+  /** Called once, after the first frame was actually rendered. */
+  onFirstFrame: () => void;
+  /** Reports whether the final canvas output is entirely black (checked a few frames after start / mode change). */
+  onProbe: (black: boolean) => void;
   debug: boolean;
 };
 
@@ -164,9 +168,29 @@ type ArenaDebug = {
   loseContext: () => void;
   restoreContext: () => void;
   state: () => { pos: number[]; target: number[]; bloom: boolean };
+  forceBlack: (v: boolean) => void;
 };
 
-export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, captureWheel, debug }: Props) {
+/**
+ * Reads a grid of pixels from the default framebuffer right after rendering
+ * (valid until the browser composites the frame). All-zero means the GPU path
+ * produced nothing, which no real arena view does (sky and fog are never 0).
+ */
+function canvasIsBlack(gl: THREE.WebGLRenderer): boolean {
+  const ctx = gl.getContext();
+  gl.setRenderTarget(null);
+  const size = gl.getDrawingBufferSize(new THREE.Vector2());
+  const px = new Uint8Array(4);
+  for (let i = 1; i <= 5; i++) {
+    for (let j = 1; j <= 5; j++) {
+      ctx.readPixels(Math.floor((size.x * i) / 6), Math.floor((size.y * j) / 6), 1, 1, ctx.RGBA, ctx.UNSIGNED_BYTE, px);
+      if (px[0] + px[1] + px[2] > 0) return false;
+    }
+  }
+  return true;
+}
+
+export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, captureWheel, onFirstFrame, onProbe, debug }: Props) {
   const { gl, scene, camera, size } = useThree();
   // Effects mutate three.js objects owned by R3F's store; read them through
   // get() so the mutation isn't attributed to values returned from a hook.
@@ -177,6 +201,10 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
   const presetRef = useRef(DEFAULT_PRESET.id);
   const bloomRef = useRef(bloom);
   const captureWheelRef = useRef(captureWheel);
+  const frames = useRef(0);
+  const probe = useRef({ mode: bloom, n: 0, done: false });
+  const forceBlack = useRef(false);
+  const callbacks = useRef({ onFirstFrame, onProbe });
 
   const aspect = size.width / Math.max(size.height, 1);
   const aspectRef = useRef(aspect);
@@ -185,6 +213,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
     bloomRef.current = bloom;
     aspectRef.current = aspect;
     captureWheelRef.current = captureWheel;
+    callbacks.current = { onFirstFrame, onProbe };
   });
 
   // --- scene globals: background, fog, image based lighting -----------------
@@ -379,6 +408,9 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       // getExtension() returns null on a lost context, so grab it up front.
       loseContext: () => loseExt?.loseContext(),
       restoreContext: () => loseExt?.restoreContext(),
+      forceBlack: (v) => {
+        forceBlack.current = v;
+      },
       state: () => {
         const { camera } = get();
         return { pos: camera.position.toArray(), target: controlsRef.current?.target.toArray() ?? [], bloom: bloomRef.current };
@@ -409,6 +441,15 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
     }
     if (bloomRef.current) composer.render(delta);
     else gl.render(scene, camera);
+
+    frames.current++;
+    if (frames.current === 1) callbacks.current.onFirstFrame();
+    const p = probe.current;
+    if (p.mode !== bloomRef.current) probe.current = { mode: bloomRef.current, n: 0, done: false };
+    else if (!p.done && ++p.n === 5) {
+      p.done = true;
+      callbacks.current.onProbe(forceBlack.current || canvasIsBlack(gl));
+    }
   }, 1);
 
   return (

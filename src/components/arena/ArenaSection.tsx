@@ -45,8 +45,11 @@ export default function ArenaSection() {
           {mounted ? (
             <ArenaExperience active={visible} variant="embedded" />
           ) : (
-            <div className="flex h-full items-center justify-center text-sm uppercase tracking-[0.3em] text-white/40">
-              Arena loads when you scroll here
+            <div role="status" className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm uppercase tracking-[0.25em] text-white/60">
+              <span>Arena loads as you scroll here</span>
+              <noscript>
+                <span className="text-xs normal-case tracking-normal text-amber-200">The 3D arena needs JavaScript.</span>
+              </noscript>
             </div>
           )}
         </div>

@@ -1,14 +1,15 @@
 "use client";
 
 import ArenaExperience from "./ArenaLoader";
-import { useViewportState } from "@/components/ui/useViewportState";
 
-/** /arena: the same standalone experience, filling the viewport. */
+/**
+ * /arena: the same standalone experience, filling the viewport. It is always
+ * on screen, so it is always active (no IntersectionObserver involved).
+ */
 export default function ArenaPage() {
-  const { ref, visible } = useViewportState<HTMLDivElement>("0%");
   return (
-    <div ref={ref} className="fixed inset-0">
-      <ArenaExperience active={visible} variant="page" />
+    <div className="fixed inset-0">
+      <ArenaExperience active variant="page" />
     </div>
   );
 }
