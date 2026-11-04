@@ -1,0 +1,163 @@
+import * as THREE from "three";
+
+/**
+ * Viewer-side adjustments for the exported GLB. The asset itself is never
+ * modified; everything here happens on the in-memory scene after loading.
+ */
+
+/** Meshes that were authored for the offline renderer and must not be drawn. */
+const HIDDEN_NODE = /^(Nebbia_Volume|Raggio_Faro_\d+)$/;
+/**
+ * "Spill_*" nodes are exact coincident duplicates of the neon tubes with 8x
+ * the emissive strength (a fake light spill for Eevee/Cycles). Drawn in real
+ * time they z-fight with the tubes, so the bloom pass replaces them.
+ */
+const SPILL_NODE = /^Spill_/;
+
+type Tune = {
+  color?: string;
+  roughness?: number;
+  metalness?: number;
+  /** Multiplier applied to the exported emissive intensity. */
+  emissive?: number;
+};
+
+/**
+ * Several materials were exported without a base colour (glTF default = pure
+ * white) while still being metallic/rough, which renders as bright grey
+ * plastic. These values are visual estimates matching the material names.
+ */
+const MATERIAL_TUNING: Record<string, Tune> = {
+  Metal_Dark: { color: "#14161b", roughness: 0.45 },
+  Metal_Mid: { color: "#3b3f4a", roughness: 0.4 },
+  Metal_Panel: { color: "#23262e", roughness: 0.5 },
+  Floor_Plate: { color: "#111318", roughness: 0.3 },
+  Table_Rim: { color: "#2b2e36", roughness: 0.3 },
+  Table_Lip: { color: "#8a8f9c", roughness: 0.25 },
+  Hazard_Paint: { color: "#c79a0a", roughness: 0.6 },
+  Royal_Leather: { color: "#3a0c1c", roughness: 0.45 },
+  Seat_Fabric: { color: "#22183a", roughness: 0.8, emissive: 0.12 },
+  Felt_Green: { color: "#0d5a3a", roughness: 0.95 },
+};
+
+export type PreparedModel = {
+  root: THREE.Object3D;
+  stats: { drawCalls: number; triangles: number; instanced: number };
+  dispose: () => void;
+};
+
+function tuneMaterial(mat: THREE.Material) {
+  if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+  const tune = MATERIAL_TUNING[mat.name];
+  if (tune) {
+    if (tune.color) mat.color.set(tune.color);
+    if (tune.roughness !== undefined) mat.roughness = tune.roughness;
+    if (tune.metalness !== undefined) mat.metalness = tune.metalness;
+    if (tune.emissive !== undefined) mat.emissiveIntensity *= tune.emissive;
+  }
+  // KHR_materials_anisotropy needs tangents/UVs; the meshes have neither, so the
+  // shader divides by zero and emits NaN. Fall back to isotropic shading.
+  if (mat instanceof THREE.MeshPhysicalMaterial && mat.anisotropy > 0) {
+    mat.anisotropy = 0;
+  }
+  // Everything in the hall is viewed from inside closed volumes; the exporter
+  // flagged every material double-sided, which only costs fill-rate.
+  if (mat.transparent) {
+    mat.depthWrite = false;
+    mat.side = THREE.DoubleSide;
+  } else {
+    mat.side = THREE.FrontSide;
+  }
+  mat.needsUpdate = true;
+}
+
+/**
+ * Collapses many meshes that share one geometry + material into a single
+ * InstancedMesh (the hall has ~790 identical seats = ~1600 draw calls).
+ */
+function instanceRepeatedMeshes(root: THREE.Object3D, minCount = 8): number {
+  root.updateMatrixWorld(true);
+  const groups = new Map<string, THREE.Mesh[]>();
+  root.traverse((o) => {
+    if (!(o instanceof THREE.Mesh) || o instanceof THREE.InstancedMesh) return;
+    if (Array.isArray(o.material)) return;
+    const key = `${o.geometry.uuid}|${o.material.uuid}`;
+    (groups.get(key) ?? groups.set(key, []).get(key)!).push(o);
+  });
+
+  let created = 0;
+  for (const meshes of groups.values()) {
+    if (meshes.length < minCount) continue;
+    const first = meshes[0];
+    const inst = new THREE.InstancedMesh(first.geometry, first.material, meshes.length);
+    inst.name = `${first.name || "instanced"}_x${meshes.length}`;
+    meshes.forEach((m, i) => inst.setMatrixAt(i, m.matrixWorld));
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    inst.matrixAutoUpdate = false;
+    root.add(inst);
+    meshes.forEach((m) => m.removeFromParent());
+    created++;
+  }
+  // Drop the now-empty wrapper groups left behind by the removed meshes.
+  const empty: THREE.Object3D[] = [];
+  root.traverse((o) => {
+    if (o !== root && o.type === "Group" && o.children.length === 0) empty.push(o);
+  });
+  empty.forEach((o) => o.removeFromParent());
+  return created;
+}
+
+export function prepareModel(gltfScene: THREE.Group): PreparedModel {
+  const root = gltfScene;
+
+  const hide: THREE.Object3D[] = [];
+  root.traverse((o) => {
+    if (HIDDEN_NODE.test(o.name) || SPILL_NODE.test(o.name)) hide.push(o);
+  });
+  hide.forEach((o) => o.removeFromParent());
+
+  const seen = new Set<THREE.Material>();
+  root.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    mats.forEach((m) => {
+      if (!seen.has(m)) {
+        seen.add(m);
+        tuneMaterial(m);
+      }
+    });
+  });
+
+  const instanced = instanceRepeatedMeshes(root);
+
+  // Static scene: freeze matrices and compute stats.
+  let drawCalls = 0;
+  let triangles = 0;
+  root.traverse((o) => {
+    o.matrixAutoUpdate = false;
+    if (o instanceof THREE.Mesh) {
+      drawCalls++;
+      const g = o.geometry;
+      const count = g.index ? g.index.count : g.attributes.position.count;
+      triangles += (count / 3) * (o instanceof THREE.InstancedMesh ? o.count : 1);
+    }
+  });
+  root.updateMatrixWorld(true);
+
+  return {
+    root,
+    stats: { drawCalls, triangles: Math.round(triangles), instanced },
+    dispose: () => {
+      const geos = new Set<THREE.BufferGeometry>();
+      root.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          geos.add(o.geometry);
+          if (o instanceof THREE.InstancedMesh) o.dispose();
+        }
+      });
+      geos.forEach((g) => g.dispose());
+      seen.forEach((m) => m.dispose());
+    },
+  };
+}
