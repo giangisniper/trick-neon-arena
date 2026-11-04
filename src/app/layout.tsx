@@ -13,8 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Trick Neon Arena",
-  description: "Interactive 3D viewer for the Trick Neon Arena.",
+  title: "Trick Neon — Official Website",
+  description:
+    "Trick Neon is a futuristic cyberpunk strategic card game. Explore the Neon Arena and the Neon Tower.",
 };
 
 export const viewport: Viewport = {

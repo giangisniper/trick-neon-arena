@@ -5,7 +5,11 @@ import * as THREE from "three";
  * modified; everything here happens on the in-memory scene after loading.
  */
 
-/** Meshes that were authored for the offline renderer and must not be drawn. */
+/**
+ * Meshes authored for the offline renderer. The rooftop GLB variant no longer
+ * contains them (scripts/arena-variants.config.json); this guard only matters
+ * if the original GLB is loaded directly.
+ */
 const HIDDEN_NODE = /^(Nebbia_Volume|Raggio_Faro_\d+)$/;
 /**
  * "Spill_*" nodes are exact coincident duplicates of the neon tubes with 8x
@@ -20,54 +24,82 @@ type Tune = {
   metalness?: number;
   /** Multiplier applied to the exported emissive intensity. */
   emissive?: number;
+  /** Self-illumination colour, used to keep key surfaces readable. */
+  emissiveColor?: string;
+  emissiveIntensity?: number;
+  /** Lower bound for roughness (keeps specular peaks inside half-float range). */
+  minRoughness?: number;
 };
 
 /**
  * Several materials were exported without a base colour (glTF default = pure
  * white) while still being metallic/rough, which renders as bright grey
  * plastic. These values are visual estimates matching the material names.
+ * Keys are material names without the "__2sided" suffix added by the build
+ * script for open geometry.
  */
 const MATERIAL_TUNING: Record<string, Tune> = {
   Metal_Dark: { color: "#14161b", roughness: 0.45 },
   Metal_Mid: { color: "#3b3f4a", roughness: 0.4 },
   Metal_Panel: { color: "#23262e", roughness: 0.5 },
   Floor_Plate: { color: "#111318", roughness: 0.3 },
-  Table_Rim: { color: "#2b2e36", roughness: 0.3 },
-  Table_Lip: { color: "#8a8f9c", roughness: 0.25 },
+  Table_Rim: { color: "#2b2e36", roughness: 0.35 },
+  Table_Lip: { color: "#8a8f9c", roughness: 0.3 },
   Hazard_Paint: { color: "#c79a0a", roughness: 0.6 },
   Royal_Leather: { color: "#3a0c1c", roughness: 0.45 },
   Seat_Fabric: { color: "#22183a", roughness: 0.8, emissive: 0.12 },
-  Felt_Green: { color: "#0d5a3a", roughness: 0.95 },
+  /**
+   * The gaming table must read as green from every preset. Cyan/magenta fill
+   * lights and the exported teal sheen otherwise push the felt towards blue,
+   * so: a saturated base colour, a faint green self-illumination (so no angle
+   * goes black), matte, and no sheen (handled in tuneMaterial).
+   */
+  Felt_Green: {
+    color: "#129a45",
+    roughness: 0.92,
+    metalness: 0,
+    emissiveColor: "#0b5a26",
+    emissiveIntensity: 0.4,
+  },
+  /** Glass: very low roughness + point lights overflows half-float buffers. */
+  Glass_Shield: { minRoughness: 0.25 },
+  /** Tunnel end light: exported at 7x emissive, blows out the whole tunnel view. */
+  Light_White: { emissive: 0.45 },
 };
+
+const baseName = (name: string) => name.replace(/__2sided$/, "");
 
 export type PreparedModel = {
   root: THREE.Object3D;
-  stats: { drawCalls: number; triangles: number; instanced: number };
+  stats: { drawCalls: number; triangles: number; instanced: number; nodes: number };
   dispose: () => void;
 };
 
 function tuneMaterial(mat: THREE.Material) {
   if (!(mat instanceof THREE.MeshStandardMaterial)) return;
-  const tune = MATERIAL_TUNING[mat.name];
+  const tune = MATERIAL_TUNING[baseName(mat.name)];
   if (tune) {
     if (tune.color) mat.color.set(tune.color);
     if (tune.roughness !== undefined) mat.roughness = tune.roughness;
     if (tune.metalness !== undefined) mat.metalness = tune.metalness;
+    if (tune.minRoughness !== undefined) mat.roughness = Math.max(mat.roughness, tune.minRoughness);
     if (tune.emissive !== undefined) mat.emissiveIntensity *= tune.emissive;
+    if (tune.emissiveColor) {
+      mat.emissive.set(tune.emissiveColor);
+      mat.emissiveIntensity = tune.emissiveIntensity ?? 1;
+    }
   }
-  // KHR_materials_anisotropy needs tangents/UVs; the meshes have neither, so the
-  // shader divides by zero and emits NaN. Fall back to isotropic shading.
-  if (mat instanceof THREE.MeshPhysicalMaterial && mat.anisotropy > 0) {
-    mat.anisotropy = 0;
+  if (mat instanceof THREE.MeshPhysicalMaterial) {
+    // KHR_materials_anisotropy needs tangents/UVs; the meshes have neither, so
+    // the shader divides by zero and emits NaN. Fall back to isotropic shading.
+    if (mat.anisotropy > 0) mat.anisotropy = 0;
+    // The felt's exported teal sheen tints the green table blue-ish.
+    if (baseName(mat.name) === "Felt_Green") mat.sheen = 0;
   }
-  // Everything in the hall is viewed from inside closed volumes; the exporter
-  // flagged every material double-sided, which only costs fill-rate.
-  if (mat.transparent) {
-    mat.depthWrite = false;
-    mat.side = THREE.DoubleSide;
-  } else {
-    mat.side = THREE.FrontSide;
-  }
+  // Culling follows the glTF: the build script made closed meshes one-sided and
+  // gave open geometry (table felt, rim, neon strips, seat trim) its own
+  // double-sided material. Do NOT force sides here.
+  if (mat.transparent) mat.depthWrite = false;
   mat.needsUpdate = true;
 }
 
@@ -134,7 +166,9 @@ export function prepareModel(gltfScene: THREE.Group): PreparedModel {
   // Static scene: freeze matrices and compute stats.
   let drawCalls = 0;
   let triangles = 0;
+  let nodes = 0;
   root.traverse((o) => {
+    nodes++;
     o.matrixAutoUpdate = false;
     if (o instanceof THREE.Mesh) {
       drawCalls++;
@@ -147,7 +181,7 @@ export function prepareModel(gltfScene: THREE.Group): PreparedModel {
 
   return {
     root,
-    stats: { drawCalls, triangles: Math.round(triangles), instanced },
+    stats: { drawCalls, triangles: Math.round(triangles), instanced, nodes },
     dispose: () => {
       const geos = new Set<THREE.BufferGeometry>();
       root.traverse((o) => {

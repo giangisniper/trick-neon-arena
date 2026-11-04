@@ -1,0 +1,71 @@
+# Trick Neon website — architecture
+
+The Neon Arena is the **rooftop of the Neon Tower**, but they are deliberately **two separate
+experiences** with separate cameras, scenes, assets and render loops. Never merge them into one
+freely rotating 3D scene.
+
+```
+src/
+  app/                  Next.js routes (server components compose client sections)
+    page.tsx            Homepage: hero -> game -> ARENA -> TOWER -> community -> news -> download
+    arena/page.tsx      Early dedicated arena page (same standalone viewer, full screen)
+  config/               ALL editable content. No lore or URLs live in components.
+    site.ts             Nav, hero copy, LINKS (download/discord/... = null until real URLs exist)
+    tower.ts            Floors, provisional chapter labels, accents, rooftop entry
+  components/
+    site/               Website: header/nav, hero, static sections, footer
+    arena/              Arena RENDERING (three.js / R3F)
+    tower/              Tower VISUALISATION (separate, lightweight R3F scene + DOM floor list)
+    ui/                 Shared hooks/fallbacks (viewport-state, WebGL fallback)
+  arena/                Arena DOMAIN (pure TS, no React/three): constants, camera presets,
+                        camera bounds, seat model + manifest loader
+  domain/               Types-only placeholders for future systems (identity, factions,
+                        community, monetisation, creator mode). Nothing implemented.
+  lib/webgl.ts          WebGL / low-power detection
+scripts/
+  arena-variants.config.json   What is removed from the GLB for each web variant, and why
+  build-arena-variants.mjs     Builds the web GLB + seat manifest from the ORIGINAL (read-only)
+  lib/glb.mjs                  Dependency-free GLB reader/writer
+public/
+  models/arena_trick_neon.glb        ORIGINAL asset. Never modified.
+  models/arena_rooftop.web.glb       Generated: open-air, no textures, correct face culling
+  data/arena-seats.v1.json           Generated: 792 regular + 8 royal seat definitions
+```
+
+## Separation of concerns
+
+| Concern | Where | Notes |
+|---|---|---|
+| Website & navigation | `components/site`, `config/site.ts` | No 3D imports. Static/server-renderable. |
+| Arena rendering | `components/arena` | Own camera, controls, bloom, render loop. Knows nothing about the tower. |
+| Tower visualisation | `components/tower`, `config/tower.ts` | Own canvas, on-demand rendering, horizontal-only rotation. |
+| Arena seat geometry & metadata | `arena/seats.ts`, `public/data/arena-seats.v1.json` | Seat id == GLB node name; stable, can become permanent personal seat ids. |
+| Future community data | `domain/community.ts`, `domain/factions.ts` | Types only. |
+| Future game integration | `domain/identity.ts` | Types only. No auth/DB in this milestone. |
+
+## Performance rules (keep them)
+
+- One WebGL scene may render continuously: the arena, **only while on screen** (`frameloop="never"` otherwise).
+  The tower renders **on demand** (no loop) and only while on screen.
+- Both are code-split (`next/dynamic`, `ssr: false`) and mounted only when the section is near the
+  viewport. On touch devices the arena is unmounted again when far away.
+- Repeated seats are `InstancedMesh` (created in `components/arena/prepareModel.ts`). Do not
+  turn them back into individual meshes.
+- No dynamic shadows, no textures, DPR capped (arena 2.0 / 1.75 on touch devices).
+
+## Arena asset pipeline
+
+`node scripts/build-arena-variants.mjs` regenerates everything from the original GLB:
+
+1. removes ceiling/ceiling-hung rig/pipework (roof covering) and offline-render helpers (config file lists reasons),
+2. drops the felt textures (the source has no UVs, so they can never be sampled),
+3. fixes face culling: the export marks every material double-sided; only meshes with open
+   boundary edges (table felt, rim, neon strips, seat trim) actually need it, so closed meshes are
+   one-sided and open ones get a `__2sided` material clone,
+4. writes the seat manifest and asserts 792 regular + 8 royal seats.
+
+### Adding more seating later (not implemented)
+
+Extra rings must not require editing the original GLB: describe them as `SeatRingDefinition`
+(`arena/seats.ts`), generate seat transforms in code, instance them next to the existing seats and
+give them ids with their own prefix so they never collide with manifest ids.

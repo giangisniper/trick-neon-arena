@@ -10,10 +10,13 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import type { CameraPreset } from "./presets";
-import { DEFAULT_PRESET } from "./presets";
+import { CAMERA_PRESETS, DEFAULT_PRESET } from "@/arena/presets";
+import { clampToBounds, flightPose, type Flight } from "./cameraRig";
+import { installHdrClamp } from "./hdr";
 
-export type FlyRequest = { preset: CameraPreset; nonce: number };
+installHdrClamp();
+
+export type FlyRequest = { presetId: string; nonce: number };
 
 type Props = {
   model: THREE.Object3D;
@@ -21,8 +24,22 @@ type Props = {
   /** Reduced-cost settings for phones/tablets. */
   lowPower: boolean;
   fly: FlyRequest;
+  /** Slow idle orbit until the visitor first touches the scene. */
+  idleOrbit: boolean;
+  /**
+   * true: the mouse wheel always zooms (full-page viewer).
+   * false: the wheel zooms only after the visitor has clicked/touched the view,
+   * so scrolling the page past an embedded viewer never gets trapped.
+   */
+  captureWheel: boolean;
+  debug: boolean;
 };
 
+/**
+ * Last-resort guard against NaN/Inf in the HDR buffer (the shader chunk clamp in
+ * hdr.ts is the primary fix). Uses comparisons rather than isnan/isinf, which
+ * some GPU compilers fold away.
+ */
 const SANITIZE_SHADER = {
   name: "SanitizeShader",
   uniforms: { tDiffuse: { value: null as THREE.Texture | null } },
@@ -36,53 +53,139 @@ const SANITIZE_SHADER = {
     uniform sampler2D tDiffuse;
     varying vec2 vUv;
     void main() {
-      vec4 c = texture2D(tDiffuse, vUv);
-      if (any(isnan(c.rgb)) || any(isinf(c.rgb))) c.rgb = vec3(0.0);
-      gl_FragColor = vec4(min(c.rgb, vec3(32.0)), 1.0);
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      bool ok = (c.r < 64.0) && (c.g < 64.0) && (c.b < 64.0);
+      c = ok ? max(c, vec3(0.0)) : vec3(0.0);
+      gl_FragColor = vec4(c, 1.0);
     }`,
 };
 
-const BACKGROUND = new THREE.Color("#04040a");
-
 /** Neon-coloured fill lights. The GLB contains no light sources of its own. */
-const LIGHTS: {
-  color: string;
-  intensity: number;
-  position: [number, number, number];
-  distance: number;
-}[] = [
+const LIGHTS: { color: string; intensity: number; position: [number, number, number]; distance: number }[] = [
   { color: "#ff2fb8", intensity: 90, position: [-9, 5, 6], distance: 40 },
   { color: "#12c8ff", intensity: 90, position: [9, 5, 6], distance: 40 },
   { color: "#ff9a47", intensity: 40, position: [0, 6, -12], distance: 24 },
-  { color: "#ffffff", intensity: 60, position: [0, 15, 0], distance: 40 },
+  { color: "#ffffff", intensity: 60, position: [0, 13, 0], distance: 40 },
 ];
+
+/** Neutral key light over the gaming table so the felt reads as green. */
+const TABLE_LIGHT = { color: "#effff2", intensity: 9, position: [0, 3.6, 0] as [number, number, number], distance: 9 };
 
 function Lights({ lowPower }: { lowPower: boolean }) {
   const lights = lowPower ? LIGHTS.slice(0, 3) : LIGHTS;
   return (
     <>
-      <hemisphereLight args={["#6a6aa8", "#10101c", 0.35]} />
+      {/* Open sky above the rooftop: cool zenith, dark floor bounce. */}
+      <hemisphereLight args={["#6f66c8", "#10101c", 0.55]} />
       {lights.map((l, i) => (
-        <pointLight
-          key={i}
-          color={l.color}
-          intensity={l.intensity}
-          position={l.position}
-          distance={l.distance}
-          decay={1.6}
-        />
+        <pointLight key={i} color={l.color} intensity={l.intensity} position={l.position} distance={l.distance} decay={1.6} />
       ))}
+      <pointLight
+        color={TABLE_LIGHT.color}
+        intensity={TABLE_LIGHT.intensity}
+        position={TABLE_LIGHT.position}
+        distance={TABLE_LIGHT.distance}
+        decay={2}
+      />
     </>
   );
 }
 
-export default function ArenaScene({ model, bloom, lowPower, fly }: Props) {
+/** Night sky for the open rooftop: a vertex-coloured dome plus a few stars. No textures. */
+function Sky() {
+  const { dome, stars } = useMemo(() => {
+    const geo = new THREE.SphereGeometry(120, 32, 16);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const zenith = new THREE.Color("#02030b");
+    const mid = new THREE.Color("#120a2e");
+    const haze = new THREE.Color("#3a1458");
+    const glow = new THREE.Color("#7a1e78");
+    const c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const h = pos.getY(i) / 120; // -1..1
+      if (h < 0) c.copy(haze).multiplyScalar(0.25);
+      else if (h < 0.12) c.copy(glow).lerp(haze, h / 0.12);
+      else if (h < 0.5) c.copy(haze).lerp(mid, (h - 0.12) / 0.38);
+      else c.copy(mid).lerp(zenith, (h - 0.5) / 0.5);
+      colors.set([c.r, c.g, c.b], i * 3);
+    }
+    geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false });
+    const dome = new THREE.Mesh(geo, mat);
+    dome.renderOrder = -10;
+    dome.frustumCulled = false;
+
+    // Deterministic star field (no Math.random: stable between renders).
+    const n = 420;
+    const sp = new Float32Array(n * 3);
+    let seed = 1337;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+    for (let i = 0; i < n; i++) {
+      const u = rnd();
+      const phi = rnd() * Math.PI * 2;
+      const y = 0.18 + u * 0.8;
+      const r = Math.sqrt(1 - y * y);
+      sp.set([Math.cos(phi) * r * 110, y * 110, Math.sin(phi) * r * 110], i * 3);
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute("position", new THREE.BufferAttribute(sp, 3));
+    const sm = new THREE.PointsMaterial({ size: 1.6, sizeAttenuation: false, color: "#cfd4ff", fog: false, transparent: true, opacity: 0.55, depthWrite: false });
+    const stars = new THREE.Points(sg, sm);
+    stars.renderOrder = -9;
+    stars.frustumCulled = false;
+    return { dome, stars };
+  }, []);
+
+  useEffect(
+    () => () => {
+      dome.geometry.dispose();
+      (dome.material as THREE.Material).dispose();
+      stars.geometry.dispose();
+      (stars.material as THREE.Material).dispose();
+    },
+    [dome, stars],
+  );
+
+  return (
+    <>
+      <primitive object={dome} />
+      <primitive object={stars} />
+    </>
+  );
+}
+
+type ArenaDebug = {
+  setView: (p: number[], t: number[]) => void;
+  pose: (from: string, to: string, t: number) => void;
+  setSide: (mode: "front" | "double") => void;
+  hide: (re: string) => void;
+  info: () => { calls: number; triangles: number; geometries: number; textures: number; programs: number };
+  loseContext: () => void;
+  restoreContext: () => void;
+  state: () => { pos: number[]; target: number[]; bloom: boolean };
+};
+
+export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, captureWheel, debug }: Props) {
   const { gl, scene, camera, size } = useThree();
   // Effects mutate three.js objects owned by R3F's store; read them through
   // get() so the mutation isn't attributed to values returned from a hook.
   const get = useThree((s) => s.get);
   const controlsRef = useRef<OrbitControls | null>(null);
-  const flight = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
+  const flight = useRef<Flight | null>(null);
+  const idle = useRef(idleOrbit);
+  const presetRef = useRef(DEFAULT_PRESET.id);
+  const bloomRef = useRef(bloom);
+  const captureWheelRef = useRef(captureWheel);
+
+  const aspect = size.width / Math.max(size.height, 1);
+  const aspectRef = useRef(aspect);
+  // Mirror props into refs for the frame loop / debug hooks (no re-subscription needed).
+  useEffect(() => {
+    bloomRef.current = bloom;
+    aspectRef.current = aspect;
+    captureWheelRef.current = captureWheel;
+  });
 
   // --- scene globals: background, fog, image based lighting -----------------
   useEffect(() => {
@@ -90,9 +193,8 @@ export default function ArenaScene({ model, bloom, lowPower, fly }: Props) {
     const prevBg = scene.background;
     const prevFog = scene.fog;
     const prevEnv = scene.environment;
-    scene.background = BACKGROUND;
-    // Cheap stand-in for the exported (unusable) Nebbia volume.
-    scene.fog = new THREE.FogExp2("#0a0716", 0.012);
+    scene.background = new THREE.Color("#02030b");
+    scene.fog = new THREE.FogExp2("#0a0716", 0.009);
     const pmrem = new THREE.PMREMGenerator(gl);
     const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envRT.texture;
@@ -110,44 +212,92 @@ export default function ArenaScene({ model, bloom, lowPower, fly }: Props) {
   useEffect(() => {
     const { camera, gl } = get();
     const cam = camera as THREE.PerspectiveCamera;
-    cam.near = 0.05;
-    cam.far = 150;
+    cam.near = 0.1;
+    cam.far = 140;
     cam.updateProjectionMatrix();
-    cam.position.set(...DEFAULT_PRESET.position);
+    const start = DEFAULT_PRESET;
+    cam.position.set(...start.position(aspectRef.current));
 
     const controls = new OrbitControls(cam, gl.domElement);
-    controls.target.set(...DEFAULT_PRESET.target);
+    controls.target.set(...start.target);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 0.4;
+    controls.minDistance = 0.8;
     controls.maxDistance = 45;
-    controls.maxPolarAngle = Math.PI * 0.97;
+    // Looking up from the floor is fine; the position clamp keeps the camera above y = minY.
+    controls.maxPolarAngle = Math.PI * 0.92;
     controls.screenSpacePanning = true;
     controls.zoomSpeed = 0.9;
     controls.rotateSpeed = 0.6;
     controls.panSpeed = 0.8;
+    controls.autoRotateSpeed = 0.5;
     controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
     controls.update();
-    // A manual gesture always cancels a camera flight in progress.
-    const cancel = () => {
+    // A manual gesture cancels idle orbit and any camera flight in progress.
+    const onStart = () => {
       flight.current = null;
+      idle.current = false;
+      controls.autoRotate = false;
     };
-    controls.addEventListener("start", cancel);
+    controls.addEventListener("start", onStart);
+    // Wheel/pinch zoom engagement for embedded viewers (see Props.captureWheel).
+    const el = gl.domElement;
+    controls.enableZoom = captureWheelRef.current;
+    const engage = () => {
+      controls.enableZoom = true;
+    };
+    const release = (e: PointerEvent) => {
+      if (e.pointerType === "mouse") controls.enableZoom = captureWheelRef.current;
+    };
+    el.addEventListener("pointerdown", engage);
+    el.addEventListener("pointerleave", release);
     controlsRef.current = controls;
     return () => {
-      controls.removeEventListener("start", cancel);
+      el.removeEventListener("pointerdown", engage);
+      el.removeEventListener("pointerleave", release);
+      controls.removeEventListener("start", onStart);
       controls.dispose();
       controlsRef.current = null;
     };
   }, [get]);
 
   useEffect(() => {
+    if (controlsRef.current) controlsRef.current.enableZoom = captureWheel;
+  }, [captureWheel]);
+
+  // Idle orbit (skipped for reduced-motion users).
+  useEffect(() => {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    idle.current = idleOrbit && !reduce;
+    if (controlsRef.current) controlsRef.current.autoRotate = idle.current && !flight.current;
+  }, [idleOrbit]);
+
+  // Preset flights.
+  useEffect(() => {
     if (fly.nonce === 0) return;
+    const preset = CAMERA_PRESETS.find((p) => p.id === fly.presetId);
+    const controls = controlsRef.current;
+    if (!preset || !controls) return;
+    const { camera } = get();
+    presetRef.current = preset.id;
+    idle.current = false;
+    controls.autoRotate = false;
     flight.current = {
-      pos: new THREE.Vector3(...fly.preset.position),
-      target: new THREE.Vector3(...fly.preset.target),
+      from: { pos: camera.position.toArray() as [number, number, number], target: controls.target.toArray() as [number, number, number] },
+      to: { pos: preset.position(aspectRef.current), target: preset.target },
+      duration: 1.7,
+      elapsed: 0,
     };
-  }, [fly]);
+  }, [fly, get]);
+
+  // Keep the overview framed correctly when the viewport changes shape (until the visitor takes over).
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls || flight.current || presetRef.current !== DEFAULT_PRESET.id || !idle.current) return;
+    const { camera } = get();
+    camera.position.set(...DEFAULT_PRESET.position(aspect));
+    controls.update();
+  }, [aspect, get]);
 
   // --- post processing -------------------------------------------------------
   const composer = useMemo(() => {
@@ -157,16 +307,8 @@ export default function ArenaScene({ model, bloom, lowPower, fly }: Props) {
     });
     const c = new EffectComposer(gl, rt);
     c.addPass(new RenderPass(scene, camera));
-    // Blur spreads any NaN/Inf pixel (from degenerate geometry or specular
-    // spikes in the half-float buffer) over the whole frame, so sanitise first.
     c.addPass(new ShaderPass(SANITIZE_SHADER));
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(size.width, size.height),
-      lowPower ? 0.7 : 0.9,
-      0.55,
-      0.9,
-    );
-    c.addPass(bloomPass);
+    c.addPass(new UnrealBloomPass(new THREE.Vector2(size.width, size.height), lowPower ? 0.7 : 0.9, 0.55, 0.9));
     c.addPass(new OutputPass());
     return c;
     // size is applied separately below so the composer isn't rebuilt on resize
@@ -180,28 +322,98 @@ export default function ArenaScene({ model, bloom, lowPower, fly }: Props) {
 
   useEffect(() => () => composer.dispose(), [composer]);
 
+  // --- debug / test hook (only with ?debug) ----------------------------------
+  useEffect(() => {
+    if (!debug) return;
+    const w = window as unknown as { __arena?: ArenaDebug };
+    const loseExt = get().gl.getContext().getExtension("WEBGL_lose_context");
+    w.__arena = {
+      setView: (p, t) => {
+        const { camera } = get();
+        flight.current = null;
+        idle.current = false;
+        if (controlsRef.current) controlsRef.current.autoRotate = false;
+        camera.position.set(p[0], p[1], p[2]);
+        controlsRef.current?.target.set(t[0], t[1], t[2]);
+        controlsRef.current?.update();
+      },
+      pose: (from, to, t) => {
+        const a = CAMERA_PRESETS.find((p) => p.id === from)!;
+        const b = CAMERA_PRESETS.find((p) => p.id === to)!;
+        const asp = aspectRef.current;
+        const { pos, target } = flightPose(
+          { from: { pos: a.position(asp), target: a.target }, to: { pos: b.position(asp), target: b.target } },
+          t,
+        );
+        const { camera } = get();
+        flight.current = null;
+        idle.current = false;
+        camera.position.set(...pos);
+        controlsRef.current?.target.set(...target);
+        controlsRef.current?.update();
+      },
+      setSide: (mode) => {
+        model.traverse((o) => {
+          if (!(o as THREE.Mesh).isMesh) return;
+          const m = (o as THREE.Mesh).material as THREE.Material;
+          if (mode === "double") {
+            m.userData.__side ??= m.side;
+            m.side = THREE.DoubleSide;
+          } else if (m.userData.__side !== undefined) m.side = m.userData.__side;
+          m.needsUpdate = true;
+        });
+      },
+      hide: (re) => {
+        const r = new RegExp(re);
+        model.traverse((o) => {
+          if (r.test(o.name)) o.visible = false;
+        });
+      },
+      info: () => {
+        const { gl, scene, camera } = get();
+        gl.info.reset();
+        gl.render(scene, camera);
+        const i = gl.info;
+        return { calls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, programs: i.programs?.length ?? 0 };
+      },
+      // getExtension() returns null on a lost context, so grab it up front.
+      loseContext: () => loseExt?.loseContext(),
+      restoreContext: () => loseExt?.restoreContext(),
+      state: () => {
+        const { camera } = get();
+        return { pos: camera.position.toArray(), target: controlsRef.current?.target.toArray() ?? [], bloom: bloomRef.current };
+      },
+    };
+    return () => {
+      delete w.__arena;
+    };
+  }, [debug, get, model]);
+
   // --- frame loop ------------------------------------------------------------
   useFrame((_, delta) => {
     const controls = controlsRef.current;
     const f = flight.current;
     if (controls && f) {
-      const k = 1 - Math.exp(-4.5 * Math.min(delta, 0.05));
-      camera.position.lerp(f.pos, k);
-      controls.target.lerp(f.target, k);
-      if (
-        camera.position.distanceToSquared(f.pos) < 1e-3 &&
-        controls.target.distanceToSquared(f.target) < 1e-3
-      ) {
-        flight.current = null;
-      }
+      f.elapsed += Math.min(delta, 0.05);
+      const t = Math.min(f.elapsed / f.duration, 1);
+      const { pos, target } = flightPose(f, t);
+      camera.position.set(...pos);
+      controls.target.set(...target);
+      if (t >= 1) flight.current = null;
     }
-    controls?.update();
-    if (bloom) composer.render(delta);
+    if (controls) {
+      controls.autoRotate = idle.current && !flight.current;
+      controls.update();
+      // Clamp after update (not followed by a 2nd update: that would re-apply damping and escape the bounds).
+      if (clampToBounds(camera.position, controls.target)) camera.lookAt(controls.target);
+    }
+    if (bloomRef.current) composer.render(delta);
     else gl.render(scene, camera);
   }, 1);
 
   return (
     <>
+      <Sky />
       <Lights lowPower={lowPower} />
       <primitive object={model} />
     </>

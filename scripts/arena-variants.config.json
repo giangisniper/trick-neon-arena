@@ -1,0 +1,21 @@
+{
+  "source": "public/models/arena_trick_neon.glb",
+  "seatManifest": "public/data/arena-seats.v1.json",
+  "variants": {
+    "rooftop": {
+      "output": "public/models/arena_rooftop.web.glb",
+      "description": "Open-air rooftop: ceiling and ceiling-hung rigs removed, offline-render helpers removed, unusable textures stripped.",
+      "stripTextures": true,
+      "removeNodes": [
+        { "pattern": "^Soffitto$", "reason": "Ceiling slab (y 16.5-17.4, full 45x45 m footprint): the actual roof covering." },
+        { "pattern": "^Fari_(Corpi|Lenti)$", "reason": "Spotlight rig bolted to the ceiling; floats without it." },
+        { "pattern": "^Traliccio$", "reason": "Truss hanging from the ceiling (y 12.6-17)." },
+        { "pattern": "^Tubature$", "reason": "Ceiling pipework (y 12.6-16.9)." },
+        { "pattern": "^Nebbia_Volume$", "reason": "Opaque fog box authored for the offline renderer." },
+        { "pattern": "^Raggio_Faro_\\d+$", "reason": "Light-beam volumes: opaque, all four at the origin, extending below the floor." },
+        { "pattern": "^Spill_", "reason": "Coincident 8x-emissive duplicates of the neon tubes (z-fighting); bloom replaces them." }
+      ],
+      "keepNote": "Kept on purpose: Colonne, Parete_Costole, Parete_Esterna (perimeter structure), all grandstands/tettoie, Royal stand, golden portal, tunnel, table, seats."
+    }
+  }
+}

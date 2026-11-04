@@ -1,18 +1,18 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
-## Neon Arena viewer
+## Trick Neon website
 
-The home page is an interactive 3D viewer for `public/models/arena_trick_neon.glb`
-(React Three Fiber + three.js, no extra dependencies).
+Official website prototype: hero -> the game -> **standalone Neon Arena** (3D) -> **Neon Tower** overview
+(separate, lightweight 3D) -> community / news / download. See [ARCHITECTURE.md](./ARCHITECTURE.md).
 
-- **Controls:** drag to orbit, pinch/scroll to zoom, two-finger or right-drag to pan.
-  Preset buttons fly the camera to Overview / Table / Tunnel / Royal box / Upper tier.
-- **`?debug`** in the URL shows draw-call and triangle counts.
-- **Web model:** the viewer loads `public/models/arena_trick_neon.web.glb`, generated from the
-  original by `node scripts/make-web-glb.mjs`. It only removes two ~12 MB felt textures
-  that the source file cannot use (no mesh has UV coordinates). The original GLB is untouched.
-- Viewer-side fixes for the exported scene (hidden offline-render volumes, material tuning,
-  seat instancing, bloom) live in `src/components/arena/`.
+- **Content is configuration:** `src/config/site.ts` (nav, copy, external links — all `null` until
+  real URLs exist) and `src/config/tower.ts` (floors; placeholders until verified against the game).
+- **Arena:** drag to orbit, pinch/scroll to zoom, two-finger or right-drag to pan; presets
+  Overview / Table / Tunnel / Royal box / Upper tier; `/arena` is the full-screen page.
+  `?debug` shows draw-call/triangle counts.
+- **Asset pipeline:** `node scripts/build-arena-variants.mjs` rebuilds
+  `public/models/arena_rooftop.web.glb` and `public/data/arena-seats.v1.json` from the untouched
+  original `public/models/arena_trick_neon.glb`.
 
 ## Getting Started
 
