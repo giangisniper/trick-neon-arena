@@ -20,6 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readGlb, readAccessor, writeGlb } from "./lib/glb.mjs";
+import { applyAccessPrototype } from "./lib/access-prototype.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const config = JSON.parse(fs.readFileSync(path.join(root, "scripts/arena-variants.config.json"), "utf8"));
@@ -27,9 +28,9 @@ const sourcePath = path.join(root, config.source);
 
 // ---------------------------------------------------------------- topology --
 /** Number of open (boundary) edges of a primitive, after welding by position. */
-function openEdgeCount(glb, prim) {
-  const pos = readAccessor(glb, prim.attributes.POSITION);
-  const idx = prim.indices != null ? readAccessor(glb, prim.indices) : Uint32Array.from({ length: pos.length / 3 }, (_, i) => i);
+function openEdgeCount(src, prim) {
+  const pos = readAccessor(src, prim.attributes.POSITION);
+  const idx = prim.indices != null ? readAccessor(src, prim.indices) : Uint32Array.from({ length: pos.length / 3 }, (_, i) => i);
   const weld = new Map();
   const wid = new Uint32Array(pos.length / 3);
   for (let i = 0; i < wid.length; i++) {
@@ -84,7 +85,7 @@ function buildSeatManifest(json) {
 // ------------------------------------------------------------------ variant --
 function buildVariant(name, v, glb) {
   const json = structuredClone(glb.json);
-  const bin = Buffer.from(glb.bin); // private copy: geometry edits below must never touch the source buffer
+  let bin = Buffer.from(glb.bin); // private copy: geometry edits below must never touch the source buffer
   const report = { removed: [], doubleSidedPrims: [] };
 
   // 0. glass embedding: move the top face of each glass panel into its steel rail (see config reason)
@@ -110,6 +111,9 @@ function buildVariant(name, v, glb) {
       }
     }
   }
+
+  // 0b. spectator access prototype (one aisle bay), see scripts/lib/access-prototype.mjs
+  if (v.accessPrototype?.enabled) bin = applyAccessPrototype(json, bin, v.accessPrototype, report);
 
   // 1. node removal
   const rules = v.removeNodes.map((r) => ({ ...r, re: new RegExp(r.pattern) }));
@@ -141,7 +145,7 @@ function buildVariant(name, v, glb) {
   const newMaterials = matsOriginal.map((m) => ({ ...m, doubleSided: m.alphaMode === "BLEND" ? true : false }));
   for (const mi of usedMeshes) {
     for (const prim of json.meshes[mi].primitives) {
-      const open = openEdgeCount(glb, prim);
+      const open = openEdgeCount({ json, bin }, prim);
       if (!open || prim.material == null) continue;
       if (!dsClone.has(prim.material)) {
         dsClone.set(prim.material, newMaterials.length);
@@ -211,6 +215,7 @@ for (const [name, v] of Object.entries(config.variants)) {
   const res = buildVariant(name, v, glb);
   console.log(`\n[${name}] -> ${v.output}: ${res.bytes} B, ${res.nodes} nodes, ${res.meshes} meshes, ${res.materials} materials`);
   console.log(`  removed ${res.report.removed.length}: ${res.report.removed.join(", ")}`);
+  if (res.report.access) console.log(`  access prototype:\n    ${res.report.access.join("\n    ")}`);
   if (res.report.embedded) console.log(`  glass embedded into rails: ${res.report.embedded.join("; ")}`);
   console.log(`  double-sided (open geometry): ${res.report.doubleSidedPrims.join("; ")}`);
 }
