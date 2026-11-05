@@ -151,6 +151,7 @@ export function applyAccessPrototype(json, bin, cfg, report) {
   const state = { json, bin };
   const log = (s) => (report.access ??= []).push(s);
 
+  const frameMat3 = "Metal_Dark";
   const metalDark = "Metal_Dark", metalPanel = "Metal_Panel", rail = "Rail_Steel", led = "Neon_Cyan", tread = "Stair_Tread_Violet";
   materialIndex(json, tread, { pbrMetallicRoughness: { baseColorFactor: [0.16, 0.09, 0.32, 1], metallicFactor: 0.3, roughnessFactor: 0.55 }, doubleSided: true });
 
@@ -207,10 +208,10 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     emitNode(state, "AccessGate_45_LED", l);
   }
 
-  // ---- 3. six glass panels removed -> slim open railings (no opaque walls); the glass frame rails (Telaio) stay
+  // ---- 3. six glass panels: re-made as framed glass (dark posts, glass embedded in the existing top rail) joined to the staircase rails
   {
-    const b = new Builder(F);
-    const sq = 0.03;
+    const gl3 = new Builder(F), fr3 = new Builder(F);
+    const GT3 = 0.014;
     for (const [ring, panels] of cfg.guards) {
       const info = readBlocks(state, ring, F);
       for (const p of panels) {
@@ -220,19 +221,23 @@ export function applyAccessPrototype(json, bin, cfg, report) {
         expect(Math.abs((blk.mn[1] + blk.mx[1]) / 2) < 6, `${ring} panel ${p} is not in the 45° bay`);
         const uc = (blk.mn[0] + blk.mx[0]) / 2, [y0, y1] = [blk.mn[2], blk.mx[2]];
         let [t0, t1] = [blk.mn[1], blk.mx[1]];
-        if (ring !== "Vetro_T2") { if (t0 > 0) t0 = 0.5; else t1 = -0.5; } // T3/T4: close the 0.1 m strip between the rail and the stair slot
-        const n = Math.max(1, Math.ceil((t1 - t0) / 1.1));
+        if (ring !== "Vetro_T2") { if (t0 > 0) t0 = 0.4375; else t1 = -0.4375; } // T3/T4: corner post shared with the stair rail
+        const n = Math.max(1, Math.ceil((t1 - t0) / 1.3));
+        const sq = 0.04;
         for (let i = 0; i <= n; i++) {
-          const t = t0 + ((t1 - t0) * i) / n, tc = i === 0 ? t + sq / 2 : i === n ? t - sq / 2 : t;
-          b.box(rail, uc - sq / 2, uc + sq / 2, tc - sq / 2, tc + sq / 2, y0 - EMB, y1 + EMB);
+          const t = t0 + ((t1 - t0) * i) / n, tc = i === 0 ? t0 + sq / 2 : i === n ? t1 - sq / 2 : t;
+          fr3.box(frameMat3, uc - sq / 2, uc + sq / 2, tc - sq / 2, tc + sq / 2, y0 - 0.02, y1 + 0.02);
+          if (i < n) {
+            const ta = (i === 0 ? t0 + sq : t + sq / 2) - 0.015, tb = ((i + 1 === n) ? t1 - sq : t + (t1 - t0) / n - sq / 2) + 0.015;
+            gl3.box("Glass_Shield", uc - GT3 / 2, uc + GT3 / 2, Math.min(ta, tb), Math.max(ta, tb), y0 - 0.015, y1 - 0.01);
+          }
         }
-        b.box(rail, uc - sq / 2, uc + sq / 2, t0, t1, y0 + (y1 - y0) * 0.5 - sq / 2, y0 + (y1 - y0) * 0.5 + sq / 2); // mid rail
-        b.box(rail, uc - sq / 2, uc + sq / 2, t0, t1, y0 + 0.12 - sq / 2, y0 + 0.12 + sq / 2); // toe rail
-        log(`${ring}: panel ${p} (t ${t0.toFixed(2)}..${t1.toFixed(2)}, y ${y0.toFixed(2)}..${y1.toFixed(2)}) removed -> slim rail (${n + 1} posts, mid + toe rail)`);
+        log(`${ring}: panel ${p} (t ${t0.toFixed(2)}..${t1.toFixed(2)}, y ${y0.toFixed(2)}..${y1.toFixed(2)}) removed -> framed glass (${n} bays, dark posts, existing top rail kept)`);
       }
       removeBlocks(state, info, new Set(panels));
     }
-    emitNode(state, "AccessRail_Front_45", b);
+    emitNode(state, "AccessRail_Front_45", fr3);
+    emitNode(state, "AccessRail_Front_45_Glass", gl3);
   }
 
   // ---- 4. catwalk LED edges (the bay gallery = perimeter spectator walkway)
@@ -347,93 +352,87 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     const st = new Builder(F), fr = new Builder(F), rl = new Builder(F), gl = new Builder(F), ld = new Builder(F);
     const flights = {
       A: { id: "T1-T2", u0: 8.8, y0: 0.42, n: 12, riser: 0.19, tread: (11.3 - 8.8) / 12 },
-      B: { id: "T2-T3", u0: 11.65, y0: 2.7, n: 21, riser: (6.72 - 2.7) / 21, tread: (15.65 - 11.65) / 21, solidFrom: 14.7, solidBottom: 4.7 },
+      B: { id: "T2-T3", u0: 11.65, y0: 2.7, n: 21, riser: (6.72 - 2.7) / 21, tread: (15.65 - 11.65) / 21 },
       C: { id: "T3-T4", u0: 16.42, y0: 6.72, n: 18, riser: (10.12 - 6.72) / 18, tread: 0.19 },
     };
-    for (const f of Object.values(flights)) { f.slope = f.riser / f.tread; f.uEnd = f.u0 + f.n * f.tread; f.line = (u) => f.y0 + f.riser + (u - f.u0) * f.slope; }
+    for (const f of Object.values(flights)) { f.slope = f.riser / f.tread; f.uEnd = f.u0 + f.n * f.tread; f.line = (u) => f.y0 + f.riser + (u - f.u0) * f.slope; f.trail = (u) => f.y0 + (u - f.u0) * f.slope; }
     const stepTop = (f, k) => f.y0 + f.riser * k;
-    // ---- steps
-    for (const f of Object.values(flights)) {
+    // what each flight stands on, as [uUntil, baseY, halfWidth] segments (every step is a solid block down to the structure below, so no gap shows under or beside it)
+    const supports = {
+      A: [[9.25, 0.42, H], [Infinity, 0, H]], // T1 aisle block, then the floor (the old raccordo core is gone)
+      B: [[12.25, 2.7, H], [13.2, 3.12, H], [14.15, 3.54, H], [14.43, 5.04, H], [14.7, 4.7, H], [Infinity, 4.7, 0.5]], // T2 aisle blocks, T2 wall, slab underside, then the former T3 trench
+      C: [[16.6, 6.72, H], [18.1, 6.72, H], [Infinity, 8.1, 0.5]], // T3 landing, then a solid wedge from the T3 deck level, then the T4 trench floor
+    };
+    for (const [key, f] of Object.entries(flights)) {
       for (let k = 1; k <= f.n; k++) {
         const ua = f.u0 + (k - 1) * f.tread, ub = ua + f.tread, top = stepTop(f, k);
-        const solidB = f.solidFrom !== undefined && ua >= f.solidFrom - 1e-6;
-        if (f === flights.A) { // plinth: rests on the T1 aisle block (top 0.42) up to u 9.25, on the floor beyond
-          const cut = 9.25, pieces = ub <= cut + 1e-6 ? [[ua, ub, 0.42]] : ua >= cut - 1e-6 ? [[ua, ub, 0]] : [[ua, cut, 0.42], [cut, ub, 0]];
-          for (const [a, b2, y] of pieces) fr.box(frameMat, a, b2, -0.44, 0.44, y, top - 0.04);
-          st.box(tread, ua, ub, -0.44, 0.44, top - 0.04, top);
-        } else if (solidB) { // the former T3 aisle trench is filled with solid steps up to the T3 landing
-          fr.box(frameMat, ua, ub, -0.5, 0.5, f.solidBottom, top - 0.04); st.box(tread, ua, ub, -0.5, 0.5, top - 0.04, top);
-        } else st.box(tread, ua, ub, -H, H, top - f.riser, top);
+        let u = ua, topHalf = H;
+        for (const [uUntil, base, half] of supports[key]) {
+          if (u >= ub - 1e-9) break;
+          const seg = Math.min(uUntil, ub);
+          if (seg > u + 1e-9) { if (top - 0.04 > base + 1e-6) fr.box(frameMat, u, seg, -half, half, base, top - 0.04); st.box(tread, u, seg, -half, half, top - 0.04, top); u = seg; topHalf = half; }
+        }
+        void topHalf;
         ld.box(ledMat, ua, ua + 0.03, -H + 0.05, H - 0.05, top, top + 0.01); // illuminated nosing (local, dimmer material)
       }
-      if (f !== flights.A) { // hung flights: sloped side stringers
-        const uStart = f.u0 + DEP / f.slope, uStop = f.solidFrom ?? f.uEnd;
-        for (const sgn of [-1, 1]) {
-          const t0 = sgn < 0 ? -R1 : R0, t1 = sgn < 0 ? -R0 : R1;
-          fr.hexa(frameMat, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => { const u = i ? uStop : uStart; return [u, j ? t1 : t0, f.y0 + (u - f.u0) * f.slope - (k ? 0 : DEP)]; }))));
-        }
+      // sloped side stringers: they carry the glass and close the sides of the flight
+      const uStart = f.u0 + DEP / f.slope, uStop = key === "B" ? 14.7 : key === "C" ? 18.1 : f.uEnd;
+      for (const sgn of [-1, 1]) {
+        const t0 = sgn < 0 ? -R1 : R0, t1 = sgn < 0 ? -R0 : R1;
+        fr.hexa(frameMat, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => { const u = i ? uStop : uStart; return [u, j ? t1 : t0, f.trail(u) - (k ? 0 : DEP)]; }))));
       }
       log(`stair ${f.id}: ${f.n} steps, riser ${f.riser.toFixed(3)}, tread ${f.tread.toFixed(3)} (${((Math.atan(f.slope) * 180) / Math.PI).toFixed(1)}°), u ${f.u0.toFixed(2)}-${f.uEnd.toFixed(2)}, y ${f.y0.toFixed(2)}-${(f.y0 + f.n * f.riser).toFixed(2)}`);
     }
     fr.box(frameMat, 19.84, 20.0, -0.5, 0.5, 8.1, 10.08); st.box(tread, 19.84, 20.0, -0.5, 0.5, 10.08, 10.12); // T4 floor slab up to the existing door
+    // T2 landing wings: floor from the landing to both tribune decks, solid down to the ground (no void under the landing)
+    for (const sgn of [-1, 1]) {
+      const a2 = sgn < 0 ? -1.04 : 0.54, b2 = sgn < 0 ? -0.54 : 1.04;
+      fr.box(frameMat, 11.3, 12.07, a2, b2, 0, 2.66); st.box(tread, 11.3, 12.07, a2, b2, 2.66, 2.7);
+    }
 
-    // ---- rails: dark frame (posts, bottom rail) + steel handrail + glass infill inside the frame + cyan strip under the handrail
-    // polyline run of posts: [{u, top (handrail top), base (post bottom)}]; segments are straight (sloped or flat)
-    const railRun = (pts) => {
+    // ---- rails: ONE railing per side = dark posts + steel handrail with a cyan strip on top + glass infill from the stringer up to the handrail
+    const railRun = (f, uList) => {
+      const pts = uList.map((u) => ({ u, top: f.line(u) + HR, base: f.trail(u) - 0.03 }));
       for (const sgn of [-1, 1]) {
         const t0 = sgn < 0 ? -R1 : R0, t1 = sgn < 0 ? -R0 : R1, tc = (t0 + t1) / 2;
-        const lerpBox = (mat, B, pa, pb, yOffLo, yOffHi, tLo, tHi, uPadA = 0, uPadB = 0) => B.hexa(mat, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => {
-          const p = i ? pb : pa; const pad = i ? uPadB : -uPadA, u = p.u + pad; const top = pa.top + (pb.top - pa.top) * ((u - pa.u) / (pb.u - pa.u)); return [u, j ? tHi : tLo, top - (k ? yOffLo : yOffHi)];
-        }))));
-        for (const p of pts) rl.box(frameMat, p.u - RT / 2, p.u + RT / 2, t0, t1, p.base - 0.02, p.top);
+        const lerpY = (a, b, u) => a.top + (b.top - a.top) * ((u - a.u) / (b.u - a.u));
+        for (const p of pts) rl.box(frameMat, p.u - RT / 2, p.u + RT / 2, t0, t1, p.base, p.top);
         for (let i = 0; i < pts.length - 1; i++) {
           const a = pts[i], b = pts[i + 1];
-          lerpBox(handMat, rl, a, b, 0, RT, t0, t1, RT / 2, RT / 2); // handrail
-          lerpBox(frameMat, rl, a, b, HR - 0.1, HR - 0.1 + RT, t0, t1, RT / 2, RT / 2); // bottom rail
-          const uA = a.u + RT / 2 - 0.015, uB = b.u - RT / 2 + 0.015; // glass embeds 15 mm into posts and rails
-          gl.hexa(glassMat, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => {
-            const u = i ? uB : uA, w = (u - a.u) / (b.u - a.u), top = a.top + (b.top - a.top) * w;
-            return [u, tc + (j ? GT / 2 : -GT / 2), k ? top - RT + 0.015 : top - (HR - 0.1) - 0.015]; }))));
-          const tl = sgn < 0 ? -R0 + 0.001 : R0 - 0.011; // LED strip on the inner face under the handrail
-          ld.hexa(ledMat, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => { const u = i ? b.u - RT / 2 : a.u + RT / 2; const top = a.top + (b.top - a.top) * ((u - a.u) / (b.u - a.u)); return [u, j ? tl + 0.011 : tl, top - RT - (k ? 0 : 0.02)]; }))));
+          const slab = (B, mat, ya, yb, tlo, thi, pad) => B.hexa(mat, [0, 1].map((ii) => [0, 1].map((j) => [0, 1].map((k) => { const u = ii ? b.u + pad : a.u - pad; return [u, j ? thi : tlo, lerpY(a, b, u) - (k ? ya : yb)]; }))));
+          slab(rl, handMat, 0, RT, t0, t1, RT / 2); // handrail
+          slab(ld, ledMat, -0.01, 0, tc - 0.01, tc + 0.01, RT / 2); // cyan strip along the top of the handrail (visible from both sides)
+        }
+        for (let i = 0; i < pts.length - 1; i++) {
+          const a = pts[i], b = pts[i + 1], uA = a.u + RT / 2 - 0.015, uB = b.u - RT / 2 + 0.015;
+          gl.hexa(glassMat, [0, 1].map((ii) => [0, 1].map((j) => [0, 1].map((k) => { const u = ii ? uB : uA; return [u, tc + (j ? GT / 2 : -GT / 2), k ? lerpY(a, b, u) - RT + 0.015 : f.trail(u) - 0.015]; }))));
         }
       }
     };
-    const FA = flights.A, FB = flights.B, FC = flights.C;
-    const handTop = (f, u) => f.line(u) + HR;
-    const baseAt = (f, u) => (f === FA || (f === FB && u >= FB.solidFrom - 1e-6) ? f.line(u) - f.riser : f.y0 + (u - f.u0) * f.slope);
-    const pt = (f, u) => ({ u, top: handTop(f, u), base: baseAt(f, u) });
-    const run1 = [];
-    for (const u of [FA.u0 + 4 * FA.tread + 0.03, FA.u0 + 8 * FA.tread + 0.06]) run1.push(pt(FA, u)); // from step 5: steps 1-4 stay open to the T1 decks
-    run1.push(pt(FA, FA.uEnd - 0.06));
-    for (let j = 0; j <= 4; j++) run1.push(pt(FB, FB.u0 + 0.06 + j * 4 * FB.tread));
-    run1.push(pt(FB, FB.uEnd - 0.03));
-    // the A/B landing joins at equal handrail height; the post at the landing's end keeps its own base
-    railRun(run1);
-    const run2 = [];
-    for (let j = 0; j <= 4; j++) run2.push(pt(FC, FC.u0 + 0.06 + j * 4 * FC.tread));
-    railRun(run2); // ends at step 17: steps 17-18 stay open towards the T4 deck
-    // deck-level guards along the T4 trench (the stair runs below the deck there)
+    const evenly = (f, kFrom, kTo, step = 0.8) => { const uA = f.u0 + (kFrom - 1) * f.tread + 0.03, uB = f.u0 + kTo * f.tread - 0.03, n = Math.max(1, Math.ceil((uB - uA) / step)); return Array.from({ length: n + 1 }, (_, i) => uA + ((uB - uA) * i) / n); };
+    railRun(flights.A, evenly(flights.A, 5, 12)); // steps 1-4 stay open to the T1 decks; the T2 landing is open on both sides
+    railRun(flights.B, evenly(flights.B, 3, 19)); // first two and last two steps open: people step on/off at the landings
+    railRun(flights.C, [16.83, 17.43, 18.03]); // under the T4 slab; inside the T4 trench the side walls and the deck guards protect
+    // deck-level guards along the T4 trench (the stair runs below the deck there): glass from the deck up to the handrail
     const flatRun = (u0, u1, base, top, tcentre) => {
       const n = Math.max(1, Math.ceil((u1 - u0) / 0.75));
-      const pts = Array.from({ length: n + 1 }, (_, i) => ({ u: u0 + ((u1 - u0) * i) / n, top, base }));
+      const pts = Array.from({ length: n + 1 }, (_, i) => u0 + ((u1 - u0) * i) / n);
       for (const sgn of [-1, 1]) {
         const t0 = sgn < 0 ? -tcentre - RT / 2 : tcentre - RT / 2, t1 = t0 + RT, tc = (t0 + t1) / 2;
-        for (const p of pts) rl.box(frameMat, p.u - RT / 2, p.u + RT / 2, t0, t1, base - 0.02, top);
+        for (const u of pts) rl.box(frameMat, u - RT / 2, u + RT / 2, t0, t1, base - 0.02, top);
         rl.box(handMat, u0 - RT / 2, u1 + RT / 2, t0, t1, top - RT, top);
-        rl.box(frameMat, u0 - RT / 2, u1 + RT / 2, t0, t1, base + 0.1, base + 0.1 + RT);
-        for (let i = 0; i < pts.length - 1; i++) gl.box(glassMat, pts[i].u + RT / 2 - 0.015, pts[i + 1].u - RT / 2 + 0.015, tc - GT / 2, tc + GT / 2, base + 0.1 + 0.02, top - RT + 0.015);
-        ld.box(ledMat, u0, u1, sgn < 0 ? t1 - 0.001 : t0 - 0.011 + 0.0, sgn < 0 ? t1 + 0.011 : t0 + 0.001, top - RT - 0.02, top - RT);
+        ld.box(ledMat, u0 - RT / 2, u1 + RT / 2, tc - 0.01, tc + 0.01, top, top + 0.01);
+        for (let i = 0; i < pts.length - 1; i++) gl.box(glassMat, pts[i] + RT / 2 - 0.015, pts[i + 1] - RT / 2 + 0.015, tc - GT / 2, tc + GT / 2, base - 0.015, top - RT + 0.015);
       }
     };
     flatRun(18.12, 19.03, 9.7, 10.7, 0.5175);
     flatRun(19.07, 19.5, 10.12, 11.12, 0.5175);
-    // ---- clean slab openings: dark coaming with a cyan strip along the cut edges (T3/T4 cantilever slabs and the wall notch)
+    // ---- clean slab openings: dark coaming with a cyan strip along the cut edges (T3/T4 cantilever slabs)
     for (const sgn of [-1, 1]) {
       const edge = (u0, u1, ySlab, tIn) => {
         const a = sgn < 0 ? -tIn - 0.06 : tIn, b = a + 0.06;
         fr.box(frameMat, u0, u1, a, b, ySlab - 0.005, ySlab + 0.07);
-        ld.box(ledMat, u0, u1, sgn < 0 ? a + 0.02 : a + 0.02, sgn < 0 ? a + 0.04 : a + 0.04, ySlab + 0.07, ySlab + 0.082);
+        ld.box(ledMat, u0, u1, a + 0.02, a + 0.04, ySlab + 0.07, ySlab + 0.082);
       };
       edge(13.2, 14.7, 6.22, 0.45);
       edge(16.6, 18.1, 9.62, 0.46);

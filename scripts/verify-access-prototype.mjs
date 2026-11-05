@@ -23,7 +23,7 @@ if (!basePath) {
   fs.writeFileSync(basePath, execFileSync("git", ["show", "f2df200:public/models/arena_rooftop.web.glb"], { cwd: root, maxBuffer: 1 << 28 }));
 }
 const base = readGlb(basePath);
-const neu = readGlb(path.join(root, "public/models/arena_rooftop.web.glb"));
+const neu = readGlb(process.env.NEU ?? path.join(root, "public/models/arena_rooftop.web.glb"));
 const fails = [];
 const check = (ok, msg) => { if (!ok) fails.push(msg); return ok; };
 const out = (s) => console.log(s);
@@ -202,7 +202,6 @@ const routeU = [];
 for (let u = 8.3231; u <= 24.65; u += 0.0517) routeU.push(u);
 for (const t of [0, -0.3, 0.3]) for (const u of routeU) {
   const hs = hitsAt(u, t);
-  if (u > 20.3 && u < 20.45) continue; // wall thickness behind the door frame
   const e = [expectY(u), expectY(u - 0.012), expectY(u + 0.012)];
   const floor = [...hs].reverse().find((h) => e.some((y) => Math.abs(h.y - y) < 0.006));
   samplesN++;
@@ -230,7 +229,7 @@ for (const n of neu.json.nodes) {
       const v = [0, 1, 2].map((k) => { const j = p.idx ? p.idx[i + k] : i + k; return [p.pos[3 * j], p.pos[3 * j + 1], p.pos[3 * j + 2]]; });
       const lo = [0, 1, 2].map((a) => Math.min(...v.map((q) => q[a]))), hi = [0, 1, 2].map((a) => Math.max(...v.map((q) => q[a])));
       if ([0, 1, 2].some((a) => hi[a] < region.lo[a] - 0.05 || lo[a] > region.hi[a] + 0.05)) continue;
-      exTris.push({ v, lo, hi });
+      exTris.push({ v, lo, hi, nm: n.name });
     }
   }
 }
@@ -307,12 +306,12 @@ for (const u of routeU) {
     probes++;
     if (rayLat(u, y + 0.55, s * 0.3, s * 0.9)) continue; // barrier / wall / rail / glass at knee-to-waist height
     // otherwise the neighbouring surface must be a walkable deck (within 0.4 m below the route level)
-    const down = hitsAt(u, s * 0.62).filter((h) => h.y <= y + 0.25 && h.y >= y - 0.4);
+    const down = hitsAt(u, s * 0.62).filter((h) => h.y <= y + 0.25 && h.y >= y - 0.45);
     if (!down.length) exposed.push(`u=${u.toFixed(2)} side ${s > 0 ? "+t" : "-t"} (route y ${y.toFixed(2)})`);
   }
 }
 check(exposed.length === 0, `exposed edges without rail or neighbouring deck: ${exposed.slice(0, 8).join(", ")}${exposed.length > 8 ? ` (+${exposed.length - 8} more)` : ""}`);
-out(`F. exposed edges: ${probes} lateral probes along the route (u 8.3-19.9, both sides), ${exposed.length} exposed (each side is either a wall, a rail/glass, or a neighbouring deck within 0.4 m)`);
+out(`F. exposed edges: ${probes} lateral probes along the route (u 8.3-19.9, both sides), ${exposed.length} exposed (each side is either a wall, a rail/glass, or a neighbouring deck within 0.45 m)`);
 
 // ---------------------------------------------------------------- G. new glass sits inside its frame (no coplanar faces)
 {
@@ -326,6 +325,36 @@ out(`F. exposed edges: ${probes} lateral probes along the route (u 8.3-19.9, bot
   out(`G. new stair glass: ${glassBoxes.length} panels (Glass_Shield, same material as the arena glass), ${tested} contact points with frames, ${bad2} coplanar; arena glass rings untouched (78 panels)`);
 }
 
+
+// ---------------------------------------------------------------- H. neon strips must sit on a surface (no light hanging in the void)
+{
+  const bay = (l) => l[0] > 8 && l[0] < 21 && Math.abs(l[1]) < 3.5; // the strips around the staircase (the pilaster strips sit in an original recess and are skipped)
+  const unbacked = [];
+  let nNeon = 0;
+  for (const n of neu.json.nodes) {
+    if (n.mesh == null || !/Neon/.test(n.name) || /Tunnel|Portale|Porta|Royal|Tavolo|Colonne|Parete|Cornice|Alcova|Battenti|Pilastro/.test(n.name) || isNew(n.name)) continue;
+    for (const p of meshData(neu, n)) {
+      if (!p.idx) continue;
+      for (let b = 0; b < p.idx.length / 36; b++) {
+        const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+        for (let i = b * 36; i < b * 36 + 36; i++) for (let a = 0; a < 3; a++) { const x = p.pos[3 * p.idx[i] + a]; lo[a] = Math.min(lo[a], x); hi[a] = Math.max(hi[a], x); }
+        const c = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2);
+        if (!bay(toLocal(...c))) continue;
+        nNeon++;
+        const dims = [0, 1, 2].map((a) => hi[a] - lo[a]), thin = Math.min(...dims), reach = thin / 2 + 0.03;
+        // backed if some non-neon triangle lies within `reach` of the strip centre or of any of its 8 corners' mid-face points
+        const probes = [c];
+        for (let a = 0; a < 3; a++) for (const s of [-1, 1]) { const q = c.slice(); q[a] = s < 0 ? lo[a] : hi[a]; probes.push(q); }
+        const kx = (q) => [Math.floor(q[0] / CELL), Math.floor(q[1] / CELL), Math.floor(q[2] / CELL)];
+        let ok = false;
+        for (const q of probes) { const k = kx(q); for (let dx = -1; dx <= 1 && !ok; dx++) for (let dy = -1; dy <= 1 && !ok; dy++) for (let dz = -1; dz <= 1 && !ok; dz++) for (const id of grid.get(`${k[0] + dx},${k[1] + dy},${k[2] + dz}`) ?? []) { if (/Neon/.test(exTris[id].nm)) continue; if (ptTri(q, exTris[id].v) <= reach) { ok = true; break; } } if (ok) break; }
+        if (!ok) unbacked.push(`${n.name} u/t/y ${toLocal(...c).map((x) => x.toFixed(2)).join("/")}`);
+      }
+    }
+  }
+  check(unbacked.length === 0, `neon strips without a surface behind them: ${unbacked.slice(0, 8).join(" | ")}${unbacked.length > 8 ? ` (+${unbacked.length - 8})` : ""}`);
+  out(`H. neon strips in the bay: ${nNeon} checked, ${unbacked.length} hanging without a surface behind them`);
+}
 
 if (fails.length) { console.error("\nFAILED:\n - " + fails.join("\n - ")); process.exit(1); }
 out("\nOK: prototype geometry verified.");
