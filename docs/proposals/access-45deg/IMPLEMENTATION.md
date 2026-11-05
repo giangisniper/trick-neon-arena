@@ -68,3 +68,12 @@ Visual design kept. Connections reworked so each flight starts and ends on an ex
 - Six central glass panels stay removed (slim rails at the front edges now run to the slot); 78 glass panels unchanged; new stair glass = 30 panels (separate node `AccessStairs_45_Glass`).
 - `verify-access-prototype.mjs` adds: floating-part check (0), exposed-edge probes along the whole route (0), glass-in-frame check (0 coplanar).
 Limits: 42–45° slopes; 0.84 m wide; no real-device test. Renders: `refined/`.
+
+---
+# Round 3 — feedback on the live preview (45° bay)
+- **One railing per side**: dark posts + steel handrail + glass from the stringer up to the handrail (the extra bottom rail is gone). Cyan strip now runs along the TOP of the handrail, so both sides look identical. Inside the T4 trench the walls + deck-level glass guards protect, so the stair-level rail stops there.
+- **Open ends**: first/last steps of each flight are open, T2 and T3 landings are open on both sides (no glass closing them).
+- **No visible holes**: every step is a solid block resting on the structure below it (T1 aisle block, T2 aisle blocks, T2 wall, slab underside, T3 landing, T4 trench floor). T2 landing has floor "wings" (solid to the ground) joining both tribune decks. T4 trench steps widen to the deck blocks.
+- **Front openings (T2 13/12, T3 22/21, T4 22/21)**: remade as framed glass (dark posts, glass embedded into the existing top rail, 14 mm, same `Glass_Shield` material as the arena glass) with a shared corner post at the stair rail; replaces the iron bars.
+- **Verification** (`verify-access-prototype.mjs`): adds a check that every neon strip around the stair has a surface behind it (15 checked, 0 hanging); route check now also covers the door→catwalk junction (no gap). Pilaster neon strips sit in an original recess and are excluded.
+Not reproduced from the description alone: "missing floor under the seats" (geometry check: all 151 seats in the bay region are supported by a deck) and "exterior stair end floating" (the exterior flight touches the facade; no extra supports were added). Renders: `round3/`.
