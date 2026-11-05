@@ -1,0 +1,10 @@
+[
+{"name":"p1-pair-from-above","ang":22.5,"u":3,"t":0,"y":40,"tu":14,"tt":0,"ty":3,"fov":50},
+{"name":"p2-pair-interior","ang":22.5,"u":2,"t":0,"y":9,"tu":14,"tt":0,"ty":5.5},
+{"name":"c1-corner-front","ang":45,"u":3,"t":0,"y":3.4,"tu":14,"tt":0,"ty":5.5},
+{"name":"c2-corner-side","ang":45,"u":8,"t":-7,"y":4.5,"tu":14.5,"tt":0,"ty":5.8},
+{"name":"c3-corner-above","ang":45,"u":6,"t":0,"y":22,"tu":14,"tt":0,"ty":5,"fov":50},
+{"name":"s1-side-front","ang":0,"u":3,"t":0,"y":3.4,"tu":14,"tt":0,"ty":5.5},
+{"name":"s2-side-side","ang":0,"u":8,"t":-7,"y":4.5,"tu":14.5,"tt":0,"ty":5.8},
+{"name":"s3-side-above","ang":0,"u":6,"t":0,"y":22,"tu":14,"tt":0,"ty":5,"fov":50}
+]
