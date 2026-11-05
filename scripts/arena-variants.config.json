@@ -45,6 +45,7 @@
       "accessPrototype": {
         "enabled": true,
         "angleDeg": 45,
+      "centralStairs": true,
         "guards": [
           [
             "Vetro_T2",

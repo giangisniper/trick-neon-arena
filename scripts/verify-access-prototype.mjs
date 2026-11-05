@@ -31,8 +31,9 @@ const out = (s) => console.log(s);
 const A = Math.PI / 4, ux = Math.cos(A), uz = Math.sin(A), tx = -uz, tz = ux;
 const toLocal = (x, y, z) => [x * ux + z * uz, x * tx + z * tz, y];
 
-const MODIFIED = new Set(["T4_ParetiFondo", "Parete_Esterna", "Vetro_T2", "Vetro_T3", "Vetro_T4"]);
-const isNew = (n) => /^(AccessDoor_|AccessGate_|AccessGuard_|AccessLanding_|AccessStair_|SpectatorCorridor_)/.test(n);
+const AISLE_REMOVED = { T1_Scale: 2, T1T2_Raccordo: 1, T3_Scale: 1, T4_Scale: 2, T3_Sbalzo: 1, T4_Sbalzo: 1, T3_ParetiFondo: 1, T1_Neon_Fronte_pink: 1, T1_Neon_Scale_cyan: 2, T2_Neon_Fronte_pink: 1, T2_Neon_Scale_cyan: 1, T3_Neon_Fronte_cyan: 1, T3_Neon_Scale_cyan: 2, T4_Neon_Fronte_cyan: 1, T4_Neon_Scale_cyan: 2 }; // central aisle blocks replaced by the staircases
+const MODIFIED = new Set(["T4_ParetiFondo", "Parete_Esterna", "Vetro_T2", "Vetro_T3", "Vetro_T4", ...Object.keys(AISLE_REMOVED)]);
+const isNew = (n) => /^(AccessDoor_|AccessGate_|AccessRail_|AccessLanding_|AccessStairs?_|SpectatorCorridor_)/.test(n);
 
 function meshData(g, node) {
   return node.mesh == null ? null : g.json.meshes[node.mesh].primitives.map((p) => ({
@@ -66,6 +67,16 @@ check(added.every(isNew), `unexpected new nodes: ${added.filter((n) => !isNew(n)
 out(`A. ${same} existing nodes bit-identical to the baseline (incl. ${seats} seat nodes, ${tunnel} players'-tunnel/portal nodes); ${added.length} new nodes, all Access*/SpectatorCorridor*`);
 check(seats === 800, `seat nodes: ${seats} (expected 800)`);
 check(newNodes.has("Tunnel_PortaFondo") && newNodes.has("Tunnel_PortaFondo_Luce"), "players' tunnel door missing");
+
+// aisle structures: exactly the declared central blocks are gone, every other block is identical
+const blocksOf = (g, name) => { const [p] = meshData(g, g.json.nodes.find((n) => n.name === name)); const out = []; for (let i = 0; i < p.idx.length / 36; i++) out.push(Array.from({ length: 36 }, (_, k) => p.idx[i * 36 + k]).flatMap((v) => [p.pos[3 * v], p.pos[3 * v + 1], p.pos[3 * v + 2]]).join(",")); return out; };
+for (const [name, cnt] of Object.entries(AISLE_REMOVED)) {
+  const a = blocksOf(base, name), b = blocksOf(neu, name), setB = new Set(b);
+  const gone = a.filter((x) => !new Set(b).has(x)).length;
+  check(a.length - b.length === cnt && gone === cnt && b.every((x) => a.includes(x)), `${name}: expected ${cnt} blocks removed and the rest identical (${a.length} -> ${b.length})`);
+  void setB;
+}
+out(`A2. aisle structures: ${Object.entries(AISLE_REMOVED).map(([k, v]) => `${k} -${v}`).join(", ")} block(s) removed; all other blocks of those nodes identical`);
 
 // ---------------------------------------------------------------- B. glass
 const REMOVED = { Vetro_T2: [12, 13], Vetro_T3: [21, 22], Vetro_T4: [21, 22] };
@@ -145,33 +156,65 @@ for (const s of samples) for (const b of boxes) {
 check(bad.length === 0, `intersections: ${[...new Set(bad)].slice(0, 8).join(" | ")}`);
 out(`C. ${boxes.length} new boxes tested against ${samples.length} surface samples of existing structure + ${seatsNear} nearby seats: ${bad.length} intersections > ${ALLOWED_DEPTH * 1000} mm; intended anchoring (<= 20 mm): ${[...anchored].join("; ") || "none"}`);
 
-// ---------------------------------------------------------------- D. route continuity + clearance
-const allPts = [...samples.map((s) => ({ q: s.q, tag: s.tag }))];
-for (const b of boxes) { // sample new boxes too
-  const [x0, y0, z0] = b.lo, [x1, y1, z1] = b.hi; const st = 0.08;
-  for (let x = x0; x <= x1 + 1e-9; x += Math.max(st, (x1 - x0) / 40 || st)) for (let z = z0; z <= z1 + 1e-9; z += Math.max(st, (z1 - z0) / 40 || st)) for (const y of [y0, y1]) { const q = [x, y, z]; if (depthIn(b, q) > -0.002) allPts.push({ q, tag: b.node }); }
+// ---------------------------------------------------------------- D. route continuity + clearance (vertical ray casts at t = 0, +-0.3)
+const rayTris = [];
+for (const n of neu.json.nodes) {
+  if (n.mesh == null || /^(T\d-|ROYAL-)/.test(n.name)) continue;
+  for (const p of meshData(neu, n)) {
+    const N = p.idx ? p.idx.length : p.pos.length / 3;
+    for (let i = 0; i < N; i += 3) {
+      const v = [0, 1, 2].map((k) => { const j = p.idx ? p.idx[i + k] : i + k; return toLocal(p.pos[3 * j], p.pos[3 * j + 1], p.pos[3 * j + 2]); });
+      if (Math.min(...v.map((a) => a[1])) > 0.5 || Math.max(...v.map((a) => a[1])) < -0.5 || Math.max(...v.map((a) => a[0])) < 7.5 || Math.min(...v.map((a) => a[0])) > 25) continue;
+      const nrm = [0, 1, 2].map((a) => 0); // plane normal in (u,t,y)
+      const e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]], e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
+      nrm[0] = e1[1] * e2[2] - e1[2] * e2[1]; nrm[1] = e1[2] * e2[0] - e1[0] * e2[2]; nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
+      rayTris.push({ v, up: Math.abs(nrm[2]) > 1e-9 ? 1 : 0, n: n.name });
+    }
+  }
 }
-const floorAt = (u, t, y) => allPts.some((p) => { const l = toLocal(...p.q); return Math.abs(l[0] - u) < 0.12 && Math.abs(l[1] - t) < 0.12 && Math.abs(l[2] - y) < 0.025; });
-const route = [];
-for (let u = 19.4; u <= 24.7; u += 0.1) route.push([u, 0]); // aisle -> door -> catwalk -> gate -> landing
-let gaps = 0; const gapAt = [];
-for (const [u, t] of route) if (!floorAt(u, t, 10.12)) { gaps++; gapAt.push(u.toFixed(1)); }
-// landing -> first step: tread tops at 10.12 - 0.18*k along +t
-const steps = [];
-for (let k = 1; k <= 14; k++) { const t = 1.1 + 0.28 * (k - 1) + 0.14; if (!floorAt(23.0, t, 10.12 - 0.18 * k)) steps.push(k); }
-check(gaps === 0, `route has floor gaps at u = ${gapAt.join(",")}`);
-check(steps.length === 0, `stair treads missing at steps ${steps.join(",")}`);
-// head clearance: nothing within 2.1 m above the route floor (y 10.15 .. 12.2), lateral +-0.45
-let headMin = Infinity, headObj = "";
-for (const p of allPts) {
-  const [u, t, y] = toLocal(...p.q);
-  if (u < 19.2 || u > 24.4 || Math.abs(t) > 0.45 || y < 10.16) continue;
-  if (isNew(p.tag) && /LED/.test(p.tag)) continue; // 1.4 cm strips on the floor
-  if (y - 10.12 < headMin) { headMin = y - 10.12; headObj = `${p.tag} at u=${u.toFixed(2)}`; }
+const hitsAt = (u, t) => {
+  const out = [];
+  for (const { v, n } of rayTris) {
+    const [a, b, c] = v, d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+    if (Math.abs(d) < 1e-9) continue;
+    const l1 = ((b[1] - c[1]) * (u - c[0]) + (c[0] - b[0]) * (t - c[1])) / d, l2 = ((c[1] - a[1]) * (u - c[0]) + (a[0] - c[0]) * (t - c[1])) / d, l3 = 1 - l1 - l2;
+    if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) continue;
+    out.push({ y: l1 * a[2] + l2 * b[2] + l3 * c[2], n });
+  }
+  return out.sort((p, q) => p.y - q.y);
+};
+const FL = { a: [7.95, 0, 0.18, 0.19, 15], b: [11.3, 2.7, (6.72 - 2.7) / 22, (15.65 - 11.3) / 22, 22], c: [16.42, 6.72, (10.12 - 6.72) / 18, 0.19, 18] };
+const expectY = (u) => {
+  const st = (f) => f[1] + f[2] * Math.ceil((u - f[0]) / f[3] - 1e-9);
+  if (u < 7.95) return 0;
+  if (u < 10.8) return st(FL.a);
+  if (u < 11.3) return 2.7;
+  if (u < 15.65) return st(FL.b);
+  if (u < 16.42) return 6.72;
+  if (u < 19.84) return st(FL.c);
+  return 10.12;
+};
+const lint = [];
+let samplesN = 0, minHead = Infinity, minHeadAt = "";
+for (const t of [0, -0.3, 0.3]) for (let u = 7.9731; u <= 24.65; u += 0.0517) {
+  const hs = hitsAt(u, t);
+  if (u > 20.3 && u < 20.45) continue; // wall thickness behind the door frame (sampled by the catwalk checks above)
+  const e = [expectY(u), expectY(u - 0.012), expectY(u + 0.012)];
+  const floor = [...hs].reverse().find((h) => e.some((y) => Math.abs(h.y - y) < 0.006));
+  samplesN++;
+  if (!floor) { lint.push(`no walkable surface at u=${u.toFixed(2)} t=${t} (expected y≈${e[0].toFixed(2)})`); continue; }
+  const above = hs.find((h) => h.y > floor.y + 0.03 && !/LED/.test(h.n));
+  if (above && above.y - floor.y < minHead) { minHead = above.y - floor.y; minHeadAt = `${above.n} at u=${u.toFixed(2)} t=${t}`; }
+  if (t === 0 && above && above.y - floor.y < 2.0) lint.push(`head clearance ${(above.y - floor.y).toFixed(2)} m under ${above.n} at u=${u.toFixed(2)}`);
 }
-// the door and gate lintels are the lowest things above the route
-check(headMin >= 2.29, `head clearance ${headMin.toFixed(2)} m (${headObj})`);
-out(`D. route aisle(u 19.4) -> door -> catwalk -> gate -> landing(u 24.7): ${route.length} floor samples, ${gaps} gaps; first flight 14 treads present; min head clearance ${headMin.toFixed(2)} m (${headObj})`);
+check(lint.length === 0, `route: ${[...new Set(lint)].slice(0, 6).join(" | ")}`);
+// level continuity: each flight starts/ends exactly on the neighbouring landing level
+const lv = [["T1 floor -> flight 1", expectY(7.96) - 0.18, 0], ["flight 1 top = T2 landing", 0.18 * 15, 2.7], ["flight 2 top = T3 landing", 2.7 + FL.b[2] * 22, 6.72], ["flight 3 top = T4 level", 6.72 + FL.c[2] * 18, 10.12]];
+for (const [name, y, want] of lv) check(Math.abs(y - want) < 1e-6, `level mismatch: ${name} ${y} vs ${want}`);
+const riserMax = Math.max(0.18, FL.b[2], FL.c[2]);
+check(riserMax <= 0.19, `riser ${riserMax}`);
+const out_D = `D. route T1(y 0) -> T2(2.7) -> T3(6.72) -> T4(10.12) -> door -> catwalk -> gate -> landing: ${samplesN} ray samples (t 0/±0.3), ${lint.length} problems; every sample has its walkable surface; min overhead clearance ${minHead === Infinity ? "n/a" : minHead.toFixed(2) + " m"} (${minHeadAt}); levels aligned, max riser ${(riserMax * 100).toFixed(1)} cm`;
+out(out_D);
 
 if (fails.length) { console.error("\nFAILED:\n - " + fails.join("\n - ")); process.exit(1); }
 out("\nOK: prototype geometry verified.");

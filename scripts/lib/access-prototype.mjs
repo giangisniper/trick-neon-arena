@@ -8,7 +8,8 @@
  * Operations (all on the web copy; the source GLB is never touched):
  *   1. T4 back wall: remove the central 1.10 m aisle panel -> door; add lintel + sill.
  *   2. Outer wall: split the 45° segment into 2 piers + sill block + lintel -> 1.6 x 2.3 m gate.
- *   3. Replace six glass panels (T2 13/12, T3 22/21, T4 22/21) by opaque dark-metal guards (rails stay).
+ *   3. Remove six glass panels (T2 13/12, T3 22/21, T4 22/21); slim open railings take their place.
+ *   7. Central staircase system T1 -> T2 -> T3 -> T4 inside the aisle (cfg.centralStairs).
  *   4. New: LED door/gate frames, catwalk LED edges, exterior landing, rails, first stair flight, lower landing.
  */
 import { readAccessor } from "./glb.mjs";
@@ -206,24 +207,30 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     emitNode(state, "AccessGate_45_LED", l);
   }
 
-  // ---- 3. six glass panels -> opaque guards
-  for (const [ring, panels] of cfg.guards) {
-    const tier = ring.replace("Vetro_", "");
-    const info = readBlocks(state, ring, F);
-    const b = new Builder(F), l = new Builder(F);
-    for (const p of panels) {
-      const blk = info.blocks[p];
-      expect(blk, `${ring} panel ${p} missing`);
-      expect(blk.mx[2] - blk.mn[2] > 0.9 && blk.mx[0] - blk.mn[0] < 0.1, `${ring} panel ${p} is not a thin vertical panel`);
-      expect(Math.abs((blk.mn[1] + blk.mx[1]) / 2) < 6, `${ring} panel ${p} is not in the 45° bay`);
-      const uc = (blk.mn[0] + blk.mx[0]) / 2;
-      b.box(metalDark, uc - 0.03, uc + 0.03, blk.mn[1], blk.mx[1], blk.mn[2], blk.mx[2]);
-      l.box(led, uc - 0.03 - 0.012, uc - 0.03 + 0.002, blk.mn[1] + 0.05, blk.mx[1] - 0.05, blk.mn[2] + 0.1, blk.mn[2] + 0.13);
-      log(`${ring}: panel ${p} (t ${blk.mn[1].toFixed(2)}..${blk.mx[1].toFixed(2)}, y ${blk.mn[2].toFixed(2)}..${blk.mx[2].toFixed(2)}) -> opaque guard`);
+  // ---- 3. six glass panels removed -> slim open railings (no opaque walls); the glass frame rails (Telaio) stay
+  {
+    const b = new Builder(F);
+    const sq = 0.03;
+    for (const [ring, panels] of cfg.guards) {
+      const info = readBlocks(state, ring, F);
+      for (const p of panels) {
+        const blk = info.blocks[p];
+        expect(blk, `${ring} panel ${p} missing`);
+        expect(blk.mx[2] - blk.mn[2] > 0.9 && blk.mx[0] - blk.mn[0] < 0.1, `${ring} panel ${p} is not a thin vertical panel`);
+        expect(Math.abs((blk.mn[1] + blk.mx[1]) / 2) < 6, `${ring} panel ${p} is not in the 45° bay`);
+        const uc = (blk.mn[0] + blk.mx[0]) / 2, [t0, t1] = [blk.mn[1], blk.mx[1]], [y0, y1] = [blk.mn[2], blk.mx[2]];
+        const n = Math.max(1, Math.ceil((t1 - t0) / 1.1));
+        for (let i = 0; i <= n; i++) {
+          const t = t0 + ((t1 - t0) * i) / n, tc = i === 0 ? t + sq / 2 : i === n ? t - sq / 2 : t;
+          b.box(rail, uc - sq / 2, uc + sq / 2, tc - sq / 2, tc + sq / 2, y0 - EMB, y1 + EMB);
+        }
+        b.box(rail, uc - sq / 2, uc + sq / 2, t0, t1, y0 + (y1 - y0) * 0.5 - sq / 2, y0 + (y1 - y0) * 0.5 + sq / 2); // mid rail
+        b.box(rail, uc - sq / 2, uc + sq / 2, t0, t1, y0 + 0.12 - sq / 2, y0 + 0.12 + sq / 2); // toe rail
+        log(`${ring}: panel ${p} (t ${t0.toFixed(2)}..${t1.toFixed(2)}, y ${y0.toFixed(2)}..${y1.toFixed(2)}) removed -> slim rail (${n + 1} posts, mid + toe rail)`);
+      }
+      removeBlocks(state, info, new Set(panels));
     }
-    removeBlocks(state, info, new Set(panels));
-    emitNode(state, `AccessGuard_${tier}_45`, b);
-    emitNode(state, `AccessGuard_${tier}_45_LED`, l);
+    emitNode(state, "AccessRail_Front_45", b);
   }
 
   // ---- 4. catwalk LED edges (the bay gallery = perimeter spectator walkway)
@@ -297,6 +304,75 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     emitNode(state, "AccessStair_T4_45_LED", l);
     void uS1;
     log(`exterior stair: ${STAIR.steps} steps (riser ${STAIR.riser}, tread ${STAIR.tread}, width ${STAIR.width}) from y ${LEVEL} to ${yEnd.toFixed(2)} along the facade, lower landing 1.1 x 1.2`);
+  }
+
+  // ---- 7. central staircase system T1 -> T2 -> T3 -> T4 (replaces the dead-end aisle blocks)
+  if (cfg.centralStairs) {
+    const removeWhere = (nodeName, pred, count) => {
+      const info = readBlocks(state, nodeName, F);
+      const hit = new Set(info.blocks.map((b, i) => [b, i]).filter(([b]) => pred(b)).map(([, i]) => i));
+      expect(hit.size === count, `${nodeName}: expected ${count} aisle blocks, found ${hit.size}`);
+      removeBlocks(state, info, hit);
+      log(`${nodeName}: removed ${count} central aisle block(s) (u ${[...hit].map((i) => `${info.blocks[i].mn[0].toFixed(2)}-${info.blocks[i].mx[0].toFixed(2)} y ${info.blocks[i].mn[2].toFixed(2)}-${info.blocks[i].mx[2].toFixed(2)}`).join("; ")})`);
+    };
+    const central = (b, uLo, uHi, w) => b.mn[1] > -w && b.mx[1] < w && b.mn[0] >= uLo - 0.02 && b.mx[0] <= uHi + 0.02;
+    removeWhere("T1_Scale", (b) => central(b, 8.2, 10.3, 0.7), 2);
+    removeWhere("T1T2_Raccordo", (b) => central(b, 10.1, 11.4, 0.55), 1);
+    removeWhere("T3_Scale", (b) => central(b, 14.6, 15.7, 0.6), 1);
+    removeWhere("T4_Scale", (b) => central(b, 18.0, 20.1, 0.6), 2);
+    removeWhere("T3_Sbalzo", (b) => central(b, 13.1, 14.8, 0.55), 1);
+    removeWhere("T4_Sbalzo", (b) => central(b, 16.5, 18.2, 0.55), 1);
+    removeWhere("T3_ParetiFondo", (b) => central(b, 16.5, 16.95, 0.6), 1);
+    // light decals that sat on the removed aisle blocks
+    removeWhere("T1_Neon_Fronte_pink", (b) => central(b, 8.2, 8.35, 0.5), 1);
+    removeWhere("T1_Neon_Scale_cyan", (b) => central(b, 8.2, 9.3, 0.5), 2);
+    removeWhere("T2_Neon_Fronte_pink", (b) => central(b, 11.2, 11.35, 0.5), 1);
+    removeWhere("T2_Neon_Scale_cyan", (b) => central(b, 11.2, 11.35, 0.5), 1);
+    removeWhere("T3_Neon_Fronte_cyan", (b) => central(b, 13.1, 13.25, 0.5), 1);
+    removeWhere("T3_Neon_Scale_cyan", (b) => central(b, 14.6, 15.7, 0.5), 2);
+    removeWhere("T4_Neon_Fronte_cyan", (b) => central(b, 16.5, 16.65, 0.5), 1);
+    removeWhere("T4_Neon_Scale_cyan", (b) => central(b, 18.0, 19.1, 0.5), 2);
+
+    const H = 0.42, RT = 0.035, DEP = 0.22, ROOF = 0.9;
+    const st = new Builder(F), fr = new Builder(F), rl = new Builder(F), ld = new Builder(F);
+    const flights = [
+      { id: "T1-T2", u0: 7.95, y0: 0, n: 15, riser: 0.18, tread: 0.19, solid: true },
+      { id: "T2-T3", u0: 11.3, y0: 2.7, n: 22, riser: (6.72 - 2.7) / 22, tread: (15.65 - 11.3) / 22 },
+      { id: "T3-T4", u0: 16.42, y0: 6.72, n: 18, riser: (10.12 - 6.72) / 18, tread: 0.19 },
+    ];
+    for (const f of flights) {
+      const slope = f.riser / f.tread, uEnd = f.u0 + f.n * f.tread;
+      for (let k = 1; k <= f.n; k++) {
+        const ua = f.u0 + (k - 1) * f.tread, ub = ua + f.tread, top = f.y0 + f.riser * k;
+        if (f.solid) { fr.box("Metal_Dark", ua, ub, -H, H, f.y0, top - 0.04); st.box(tread, ua, ub, -H, H, top - 0.04, top); }
+        else st.box(tread, ua, ub, -H, H, top - f.riser, top);
+        ld.box(led, ua, ua + 0.035, -H + 0.04, H - 0.04, top, top + 0.012); // illuminated nosing
+      }
+      for (const sgn of [-1, 1]) {
+        const t0 = sgn < 0 ? -H - RT : H, t1 = sgn < 0 ? -H : H + RT;
+        if (!f.solid) { // sloped side stringer carrying the steps
+          const us = f.u0 + DEP / slope;
+          const yTop = (u) => f.y0 + (u - f.u0) * slope;
+          fr.hexa("Metal_Dark", [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => { const u = i ? uEnd : us; return [u, j ? t1 : t0, yTop(u) - (k ? 0 : DEP)]; }))));
+        }
+        // posts every 4th step + tilted top and mid handrails (same language as the exterior stair)
+        const barTop = (u) => f.y0 + f.riser + (u - f.u0) * slope + ROOF;
+        const sideBar = (off) => rl.hexa(rail, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => { const u = i ? uEnd : f.u0; return [u, j ? t1 : t0, barTop(u) - off - (k ? 0 : RT)]; }))));
+        sideBar(0); sideBar(0.45);
+        for (let k = 1; k <= f.n; k += 4) {
+          const p = f.u0 + (k - 1) * f.tread + 0.06;
+          rl.box(rail, p - RT / 2, p + RT / 2, t0, t1, f.y0 + (p - f.u0) * slope - (f.solid ? 0 : 0.02), barTop(p));
+        }
+      }
+      log(`stair ${f.id}: ${f.n} steps, riser ${f.riser.toFixed(3)}, tread ${f.tread.toFixed(3)} (${((Math.atan(slope) * 180) / Math.PI).toFixed(1)}°), u ${f.u0.toFixed(2)}-${uEnd.toFixed(2)}, y ${f.y0.toFixed(2)}-${(f.y0 + f.n * f.riser).toFixed(2)}`);
+    }
+    // landings: T2 landing (replaces the removed raccordo core) and the T4 floor slab in front of the door
+    fr.box("Metal_Dark", 10.8, 11.3, -H, H, 0, 2.66); st.box(tread, 10.8, 11.3, -H, H, 2.66, 2.7);
+    fr.box("Metal_Dark", 19.84, 20.0, -0.5, 0.5, 8.1, 10.08); st.box(tread, 19.84, 20.0, -0.5, 0.5, 10.08, 10.12);
+    emitNode(state, "AccessStairs_45_Steps", st);
+    emitNode(state, "AccessStairs_45_Frame", fr);
+    emitNode(state, "AccessStairs_45_Rail", rl);
+    emitNode(state, "AccessStairs_45_LED", ld);
   }
 
   return state.bin;
