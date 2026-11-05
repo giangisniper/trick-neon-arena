@@ -165,7 +165,7 @@ for (const n of neu.json.nodes) {
     for (let i = 0; i < N; i += 3) {
       const v = [0, 1, 2].map((k) => { const j = p.idx ? p.idx[i + k] : i + k; return toLocal(p.pos[3 * j], p.pos[3 * j + 1], p.pos[3 * j + 2]); });
       if (Math.min(...v.map((a) => a[1])) > 0.5 || Math.max(...v.map((a) => a[1])) < -0.5 || Math.max(...v.map((a) => a[0])) < 7.5 || Math.min(...v.map((a) => a[0])) > 25) continue;
-      const nrm = [0, 1, 2].map((a) => 0); // plane normal in (u,t,y)
+      const nrm = [0, 0, 0]; // plane normal in (u,t,y)
       const e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]], e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
       nrm[0] = e1[1] * e2[2] - e1[2] * e2[1]; nrm[1] = e1[2] * e2[0] - e1[0] * e2[2]; nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
       rayTris.push({ v, up: Math.abs(nrm[2]) > 1e-9 ? 1 : 0, n: n.name });

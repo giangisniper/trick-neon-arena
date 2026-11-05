@@ -26,3 +26,26 @@ Verification: `node scripts/verify-access-prototype.mjs`. Renders: `renders/`.
 
 ## Limitations
 Headless desktop rendering only (SwiftShader); no real-device (iPhone) testing. Prototype for the 45° bay only.
+
+---
+# Task 3.4 — central multi-level staircase (45° bay)
+Supersedes the opaque guards: the six glass panels (T2 13/12, T3 22/21, T4 22/21) stay removed but are now slim open rails
+(`AccessRail_Front_45`, the glass frame rails stay). Three flights run in the central aisle (u radial, y up; width 0.84 m):
+
+| Flight | u range | y | steps | riser / tread | angle |
+|---|---|---|---|---|---|
+| T1→T2 (solid plinth) | 7.95–10.80 | 0 → 2.70 | 15 | 0.180 / 0.190 | 43.5° |
+| T2 landing (u 10.8–11.3, y 2.7) | | | | | |
+| T2→T3 (hung on side stringers) | 11.30–15.65 | 2.70 → 6.72 | 22 | 0.183 / 0.198 | 42.7° |
+| T3 landing = existing aisle block (u 15.65–16.42, y 6.72) | | | | | |
+| T3→T4 (hung) | 16.42–19.84 | 6.72 → 10.12 | 18 | 0.189 / 0.190 | 44.8° |
+| T4 floor slab u 19.84–20.0 → existing door (u 20.0), catwalk, gate, landing, exterior stair (unchanged) | | | | | |
+
+Nodes: `AccessStairs_45_{Steps,Frame,Rail,LED}` (violet treads, dark stringers, slim rails, cyan nosings).
+Existing aisle blocks removed (all non-seat): T1_Scale 2, T1T2_Raccordo 1 (core), T3_Scale 1, T4_Scale 2, T3_Sbalzo 1, T4_Sbalzo 1,
+T3_ParetiFondo 1, plus the light decals that sat on them (T1/T2/T3/T4 `Neon_Fronte`/`Neon_Scale`: 11 thin blocks). All other blocks unchanged.
+The T2 aisle blocks (`T2_Scale`) stay as a pedestal under flight 2; flight 2 clears `T2_ParetiFondo` by 3 cm.
+Honest limits: slopes of 43–45° (steeper than the 33° exterior stair) because tiers are 2.7–3.4 m apart over 2–4 m runs;
+stair width 0.84 m (side blocks at |t| 0.45 left untouched); T1 flight starts just inside the T1 front rail, after the pit rail.
+Landings are open at the sides, so spectators step off to the seat blocks. Verification: `node scripts/verify-access-prototype.mjs`.
+Renders: `stairs/`.
