@@ -197,6 +197,8 @@ type ArenaDebug = {
   forceBlack: (v: boolean) => void;
   setBloomKnee: (v: number) => void;
   /** Per-frame application-side render time (ms) + shader program count; used to attribute transition hitches. */
+  /** Debug only: disable the camera safe-volume clamp (architectural review renders). */
+  freeCam: (on: boolean) => void;
   /** Number of frames rendered so far (lets test harnesses wait for fresh frames). */
   frames: () => number;
   /** Diagnostic glass render variants (debug only). */
@@ -287,6 +289,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
   const probe = useRef({ mode: bloom, n: 0, done: false });
   const forceBlack = useRef(false);
   const callbacks = useRef({ onFirstFrame, onProbe, onSeatPick });
+  const boundsOff = useRef(false); // debug only: lets review renders go below the stands
   const frameLogRef = useRef<{ t: number; cpu: number; programs: number }[] | null>(null);
   const markerRef = useRef<THREE.Group>(null);
   const markerBase = useRef<THREE.Vector3 | null>(null);
@@ -622,6 +625,9 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
         forceBlack.current = v;
       },
       frames: () => frames.current,
+      freeCam: (on) => {
+        boundsOff.current = on;
+      },
       glassVariant: (name) => {
         const glassMeshes: THREE.Mesh[] = [];
         model.traverse((o) => {
@@ -696,7 +702,7 @@ export default function ArenaScene({ model, bloom, lowPower, fly, idleOrbit, cap
       controls.dampingFactor = 1 - Math.pow(1 - DAMPING_PER_60FPS_FRAME, Math.min(delta, 0.1) * 60);
       controls.update();
       // Clamp after update (not followed by a 2nd update: that would re-apply damping and escape the bounds).
-      if (clampToBounds(camera.position, controls.target)) camera.lookAt(controls.target);
+      if (!boundsOff.current && clampToBounds(camera.position, controls.target)) camera.lookAt(controls.target);
       // ...and once the remaining glide is imperceptible, drop the residual instead of creeping forever.
       const st = settle.current;
       if (st.has && !st.interacting && !st.killed && !flight.current && !idle.current) {
