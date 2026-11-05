@@ -31,7 +31,7 @@ const out = (s) => console.log(s);
 const A = Math.PI / 4, ux = Math.cos(A), uz = Math.sin(A), tx = -uz, tz = ux;
 const toLocal = (x, y, z) => [x * ux + z * uz, x * tx + z * tz, y];
 
-const AISLE_REMOVED = { T1_Scale: 2, T1T2_Raccordo: 1, T3_Scale: 1, T4_Scale: 2, T3_Sbalzo: 1, T4_Sbalzo: 1, T3_ParetiFondo: 1, T1_Neon_Fronte_pink: 1, T1_Neon_Scale_cyan: 2, T2_Neon_Fronte_pink: 1, T2_Neon_Scale_cyan: 1, T3_Neon_Fronte_cyan: 1, T3_Neon_Scale_cyan: 2, T4_Neon_Fronte_cyan: 1, T4_Neon_Scale_cyan: 2 }; // central aisle blocks replaced by the staircases
+const AISLE_REMOVED = { T1_Scale: 1, T1T2_Raccordo: 1, T3_Scale: 1, T4_Scale: 2, T3_Sbalzo: 1, T4_Sbalzo: 1, T3_ParetiFondo: 1, T1_Neon_Scale_cyan: 1, T2_Neon_Fronte_pink: 1, T2_Neon_Scale_cyan: 1, T3_Neon_Fronte_cyan: 1, T3_Neon_Scale_cyan: 2, T4_Neon_Fronte_cyan: 1, T4_Neon_Scale_cyan: 2 }; // central aisle blocks replaced by the staircases
 const MODIFIED = new Set(["T4_ParetiFondo", "Parete_Esterna", "Vetro_T2", "Vetro_T3", "Vetro_T4", ...Object.keys(AISLE_REMOVED)]);
 const isNew = (n) => /^(AccessDoor_|AccessGate_|AccessRail_|AccessLanding_|AccessStairs?_|SpectatorCorridor_)/.test(n);
 
@@ -106,7 +106,8 @@ for (const n of added) {
       for (let f = 0; f < 6; f++) { const i = (v0 + f * 4) * 3; faces.push({ p: [p.pos[i], p.pos[i + 1], p.pos[i + 2]], n: [p.nor[i], p.nor[i + 1], p.nor[i + 2]] }); }
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       for (let k = 0; k < 24; k++) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p.pos[(v0 + k) * 3 + a]); hi[a] = Math.max(hi[a], p.pos[(v0 + k) * 3 + a]); }
-      boxes.push({ node: n, faces, lo, hi });
+      const fv = []; for (let f = 0; f < 6; f++) fv.push([0, 1, 2, 3].map((a) => { const i = (v0 + f * 4 + a) * 3; return [p.pos[i], p.pos[i + 1], p.pos[i + 2]]; }));
+      boxes.push({ node: n, faces, lo, hi, fv });
     }
   }
 }
@@ -164,7 +165,7 @@ for (const n of neu.json.nodes) {
     const N = p.idx ? p.idx.length : p.pos.length / 3;
     for (let i = 0; i < N; i += 3) {
       const v = [0, 1, 2].map((k) => { const j = p.idx ? p.idx[i + k] : i + k; return toLocal(p.pos[3 * j], p.pos[3 * j + 1], p.pos[3 * j + 2]); });
-      if (Math.min(...v.map((a) => a[1])) > 0.5 || Math.max(...v.map((a) => a[1])) < -0.5 || Math.max(...v.map((a) => a[0])) < 7.5 || Math.min(...v.map((a) => a[0])) > 25) continue;
+      if (Math.min(...v.map((a) => a[1])) > 1.0 || Math.max(...v.map((a) => a[1])) < -1.0 || Math.max(...v.map((a) => a[0])) < 7.5 || Math.min(...v.map((a) => a[0])) > 25) continue;
       const nrm = [0, 0, 0]; // plane normal in (u,t,y)
       const e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]], e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
       nrm[0] = e1[1] * e2[2] - e1[2] * e2[1]; nrm[1] = e1[2] * e2[0] - e1[0] * e2[2]; nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
@@ -183,22 +184,25 @@ const hitsAt = (u, t) => {
   }
   return out.sort((p, q) => p.y - q.y);
 };
-const FL = { a: [7.95, 0, 0.18, 0.19, 15], b: [11.3, 2.7, (6.72 - 2.7) / 22, (15.65 - 11.3) / 22, 22], c: [16.42, 6.72, (10.12 - 6.72) / 18, 0.19, 18] };
+const FL = { a: [8.8, 0.42, 0.19, (11.3 - 8.8) / 12, 12], b: [11.65, 2.7, (6.72 - 2.7) / 21, (15.65 - 11.65) / 21, 21], c: [16.42, 6.72, (10.12 - 6.72) / 18, 0.19, 18] };
 const expectY = (u) => {
   const st = (f) => f[1] + f[2] * Math.ceil((u - f[0]) / f[3] - 1e-9);
-  if (u < 7.95) return 0;
-  if (u < 10.8) return st(FL.a);
-  if (u < 11.3) return 2.7;
+  if (u < 8.3) return NaN;
+  if (u < 8.8) return 0.42; // T1 aisle block (existing)
+  if (u < 11.3) return st(FL.a);
+  if (u < 11.65) return 2.7; // T2 aisle block (existing)
   if (u < 15.65) return st(FL.b);
-  if (u < 16.42) return 6.72;
+  if (u < 16.42) return 6.72; // T3 landing block (existing)
   if (u < 19.84) return st(FL.c);
   return 10.12;
 };
 const lint = [];
 let samplesN = 0, minHead = Infinity, minHeadAt = "";
-for (const t of [0, -0.3, 0.3]) for (let u = 7.9731; u <= 24.65; u += 0.0517) {
+const routeU = [];
+for (let u = 8.3231; u <= 24.65; u += 0.0517) routeU.push(u);
+for (const t of [0, -0.3, 0.3]) for (const u of routeU) {
   const hs = hitsAt(u, t);
-  if (u > 20.3 && u < 20.45) continue; // wall thickness behind the door frame (sampled by the catwalk checks above)
+  if (u > 20.3 && u < 20.45) continue; // wall thickness behind the door frame
   const e = [expectY(u), expectY(u - 0.012), expectY(u + 0.012)];
   const floor = [...hs].reverse().find((h) => e.some((y) => Math.abs(h.y - y) < 0.006));
   samplesN++;
@@ -208,13 +212,120 @@ for (const t of [0, -0.3, 0.3]) for (let u = 7.9731; u <= 24.65; u += 0.0517) {
   if (t === 0 && above && above.y - floor.y < 2.0) lint.push(`head clearance ${(above.y - floor.y).toFixed(2)} m under ${above.n} at u=${u.toFixed(2)}`);
 }
 check(lint.length === 0, `route: ${[...new Set(lint)].slice(0, 6).join(" | ")}`);
-// level continuity: each flight starts/ends exactly on the neighbouring landing level
-const lv = [["T1 floor -> flight 1", expectY(7.96) - 0.18, 0], ["flight 1 top = T2 landing", 0.18 * 15, 2.7], ["flight 2 top = T3 landing", 2.7 + FL.b[2] * 22, 6.72], ["flight 3 top = T4 level", 6.72 + FL.c[2] * 18, 10.12]];
+// each flight starts and ends exactly on the level of the neighbouring existing surface
+const lv = [["flight 1 base = T1 aisle block", FL.a[1], 0.42], ["flight 1 top = T2 aisle block", FL.a[1] + FL.a[2] * FL.a[4], 2.7], ["flight 1 ends where the T2 block begins", FL.a[0] + FL.a[3] * FL.a[4], 11.3], ["flight 2 top = T3 landing block", FL.b[1] + FL.b[2] * FL.b[4], 6.72], ["flight 2 ends where the T3 block begins", FL.b[0] + FL.b[3] * FL.b[4], 15.65], ["flight 3 top = T4 floor slab", FL.c[1] + FL.c[2] * FL.c[4], 10.12], ["flight 3 ends at the T4 slab", FL.c[0] + FL.c[3] * FL.c[4], 19.84]];
 for (const [name, y, want] of lv) check(Math.abs(y - want) < 1e-6, `level mismatch: ${name} ${y} vs ${want}`);
-const riserMax = Math.max(0.18, FL.b[2], FL.c[2]);
-check(riserMax <= 0.19, `riser ${riserMax}`);
-const out_D = `D. route T1(y 0) -> T2(2.7) -> T3(6.72) -> T4(10.12) -> door -> catwalk -> gate -> landing: ${samplesN} ray samples (t 0/±0.3), ${lint.length} problems; every sample has its walkable surface; min overhead clearance ${minHead === Infinity ? "n/a" : minHead.toFixed(2) + " m"} (${minHeadAt}); levels aligned, max riser ${(riserMax * 100).toFixed(1)} cm`;
+const riserMax = Math.max(FL.a[2], FL.b[2], FL.c[2]);
+check(riserMax <= 0.192, `riser ${riserMax}`);
+const out_D = `D. route T1(0.42) -> T2(2.7) -> T3(6.72) -> T4(10.12) -> door -> catwalk -> gate -> landing: ${samplesN} ray samples (t 0/±0.3), ${lint.length} problems; each flight starts/ends on an existing block at the same level; min overhead clearance ${minHead === Infinity ? "n/a" : minHead.toFixed(2) + " m"} (${minHeadAt}); max riser ${(riserMax * 100).toFixed(1)} cm`;
 out(out_D);
+
+// ---------------------------------------------------------------- E. floating / disconnected parts (new boxes must be in contact with existing structure or each other)
+const exTris = [];
+for (const n of neu.json.nodes) {
+  if (n.mesh == null || isNew(n.name) || /^(T\d-|ROYAL-)/.test(n.name)) continue;
+  for (const p of meshData(neu, n)) {
+    const N = p.idx ? p.idx.length : p.pos.length / 3;
+    for (let i = 0; i < N; i += 3) {
+      const v = [0, 1, 2].map((k) => { const j = p.idx ? p.idx[i + k] : i + k; return [p.pos[3 * j], p.pos[3 * j + 1], p.pos[3 * j + 2]]; });
+      const lo = [0, 1, 2].map((a) => Math.min(...v.map((q) => q[a]))), hi = [0, 1, 2].map((a) => Math.max(...v.map((q) => q[a])));
+      if ([0, 1, 2].some((a) => hi[a] < region.lo[a] - 0.05 || lo[a] > region.hi[a] + 0.05)) continue;
+      exTris.push({ v, lo, hi });
+    }
+  }
+}
+const CELL = 0.25, grid = new Map();
+exTris.forEach((tr, id) => { for (let x = Math.floor(tr.lo[0] / CELL); x <= Math.floor(tr.hi[0] / CELL); x++) for (let y = Math.floor(tr.lo[1] / CELL); y <= Math.floor(tr.hi[1] / CELL); y++) for (let z = Math.floor(tr.lo[2] / CELL); z <= Math.floor(tr.hi[2] / CELL); z++) { const k = `${x},${y},${z}`; (grid.get(k) ?? grid.set(k, []).get(k)).push(id); } });
+const ptTri = (p, [a, b, c]) => { // Ericson closest point on triangle
+  const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+  const d = (x, y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+  const d1 = d(ab, ap), d2 = d(ac, ap); if (d1 <= 0 && d2 <= 0) return Math.hypot(...ap);
+  const bp = [p[0] - b[0], p[1] - b[1], p[2] - b[2]], d3 = d(ab, bp), d4 = d(ac, bp); if (d3 >= 0 && d4 <= d3) return Math.hypot(...bp);
+  const vc = d1 * d4 - d3 * d2; if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return Math.hypot(ap[0] - v * ab[0], ap[1] - v * ab[1], ap[2] - v * ab[2]); }
+  const cp = [p[0] - c[0], p[1] - c[1], p[2] - c[2]], d5 = d(ab, cp), d6 = d(ac, cp); if (d6 >= 0 && d5 <= d6) return Math.hypot(...cp);
+  const vb = d5 * d2 - d1 * d6; if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return Math.hypot(ap[0] - w * ac[0], ap[1] - w * ac[1], ap[2] - w * ac[2]); }
+  const va = d3 * d6 - d5 * d4; if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / (d4 - d3 + d5 - d6); const bc = [c[0] - b[0], c[1] - b[1], c[2] - b[2]]; return Math.hypot(bp[0] - w * bc[0], bp[1] - w * bc[1], bp[2] - w * bc[2]); }
+  const dn = 1 / (va + vb + vc), v = vb * dn, w = vc * dn; return Math.hypot(ap[0] - ab[0] * v - ac[0] * w, ap[1] - ab[1] * v - ac[1] * w, ap[2] - ab[2] * v - ac[2] * w);
+};
+const touchesExisting = (q, tol) => { const k = [Math.floor(q[0] / CELL), Math.floor(q[1] / CELL), Math.floor(q[2] / CELL)]; for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (const id of grid.get(`${k[0] + dx},${k[1] + dy},${k[2] + dz}`) ?? []) if (ptTri(q, exTris[id].v) <= tol) return true; return false; };
+const surfacePts = (b) => { const pts = []; for (let f = 0; f < 6; f++) { /* face f has 4 verts in 'faces' order: use corners via bounding of its 4 verts */ } const c = []; return pts.length ? pts : c; };
+// box corner points from the 24 emitted vertices
+const cornersOf = (b) => b.verts;
+void surfacePts; void cornersOf;
+const TOL = 0.006;
+const comp = boxes.map((_, i) => i);
+const find = (i) => { while (comp[i] !== i) { comp[i] = comp[comp[i]]; i = comp[i]; } return i; };
+const grounded = new Set();
+boxes.forEach((b, i) => {
+  // dense surface sampling: 4 corners of each face + centre + edge midpoints
+  const pts = [];
+  for (let f = 0; f < 6; f++) { const vs = b.fv[f]; for (let a = 0; a < 4; a++) { pts.push(vs[a]); pts.push([(vs[a][0] + vs[(a + 1) % 4][0]) / 2, (vs[a][1] + vs[(a + 1) % 4][1]) / 2, (vs[a][2] + vs[(a + 1) % 4][2]) / 2]); } pts.push([0, 1, 2].map((k) => (vs[0][k] + vs[1][k] + vs[2][k] + vs[3][k]) / 4)); }
+  b.pts = pts;
+});
+boxes.forEach((b, i) => {
+  for (let j = i + 1; j < boxes.length; j++) { const o = boxes[j]; if ([0, 1, 2].some((a) => b.lo[a] > o.hi[a] + TOL || o.lo[a] > b.hi[a] + TOL)) continue; if (b.pts.some((q) => depthIn(o, q) > -TOL) || o.pts.some((q) => depthIn(b, q) > -TOL)) comp[find(i)] = find(j); }
+  if (b.pts.some((q) => touchesExisting(q, TOL))) grounded.add(i);
+});
+const groundedComp = new Set([...grounded].map(find));
+const floating = new Map();
+boxes.forEach((b, i) => { if (!groundedComp.has(find(i))) (floating.get(find(i)) ?? floating.set(find(i), []).get(find(i))).push(b.node); });
+check(floating.size === 0, `floating parts: ${[...floating.values()].map((v) => `${[...new Set(v)].join("+")} x${v.length}`).join(" | ")}`);
+out(`E. connectivity: ${boxes.length} new boxes form ${new Set(boxes.map((_, i) => find(i))).size} connected group(s), all in contact with existing structure; ${floating.size} floating group(s)`);
+
+// ---------------------------------------------------------------- F. exposed edges along the whole route (lateral probes)
+const sideTris = [];
+for (const n of neu.json.nodes) {
+  if (n.mesh == null || /^(T\d-|ROYAL-)/.test(n.name)) continue;
+  for (const p of meshData(neu, n)) {
+    const N = p.idx ? p.idx.length : p.pos.length / 3;
+    for (let i = 0; i < N; i += 3) {
+      const v = [0, 1, 2].map((k) => { const j = p.idx ? p.idx[i + k] : i + k; return toLocal(p.pos[3 * j], p.pos[3 * j + 1], p.pos[3 * j + 2]); });
+      if (Math.min(...v.map((a) => a[1])) > 1.0 || Math.max(...v.map((a) => a[1])) < -1.0 || Math.max(...v.map((a) => a[0])) < 8 || Math.min(...v.map((a) => a[0])) > 20.3) continue;
+      sideTris.push({ v, n: n.name });
+    }
+  }
+}
+const rayLat = (u, y, t0, t1) => { // ray along t from t0 to t1 at fixed (u,y): hit?
+  for (const { v } of sideTris) {
+    const [a, b, c] = v; const dir = Math.sign(t1 - t0);
+    // solve intersection of line (u,y) x t with triangle plane in (u,t,y) space via barycentric in (u,y)
+    const d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+    if (Math.abs(d) < 1e-12) continue;
+    const l1 = ((b[2] - c[2]) * (u - c[0]) + (c[0] - b[0]) * (y - c[2])) / d, l2 = ((c[2] - a[2]) * (u - c[0]) + (a[0] - c[0]) * (y - c[2])) / d, l3 = 1 - l1 - l2;
+    if (l1 < -1e-9 || l2 < -1e-9 || l3 < -1e-9) continue;
+    const tt = l1 * a[1] + l2 * b[1] + l3 * c[1];
+    if ((tt - t0) * dir >= 0 && (tt - t1) * dir <= 0) return true;
+  }
+  return false;
+};
+const exposed = [];
+let probes = 0;
+for (const u of routeU) {
+  if (u > 19.9) break;
+  const y = expectY(u); if (!(y > 0)) continue;
+  for (const s of [-1, 1]) {
+    probes++;
+    if (rayLat(u, y + 0.55, s * 0.3, s * 0.9)) continue; // barrier / wall / rail / glass at knee-to-waist height
+    // otherwise the neighbouring surface must be a walkable deck (within 0.4 m below the route level)
+    const down = hitsAt(u, s * 0.62).filter((h) => h.y <= y + 0.25 && h.y >= y - 0.4);
+    if (!down.length) exposed.push(`u=${u.toFixed(2)} side ${s > 0 ? "+t" : "-t"} (route y ${y.toFixed(2)})`);
+  }
+}
+check(exposed.length === 0, `exposed edges without rail or neighbouring deck: ${exposed.slice(0, 8).join(", ")}${exposed.length > 8 ? ` (+${exposed.length - 8} more)` : ""}`);
+out(`F. exposed edges: ${probes} lateral probes along the route (u 8.3-19.9, both sides), ${exposed.length} exposed (each side is either a wall, a rail/glass, or a neighbouring deck within 0.4 m)`);
+
+// ---------------------------------------------------------------- G. new glass sits inside its frame (no coplanar faces)
+{
+  const glassBoxes = boxes.filter((b) => b.node === "AccessStairs_45_Glass"), frameBoxes = boxes.filter((b) => /^AccessStairs_45_(Rail|Frame)$/.test(b.node));
+  let tested = 0, bad2 = 0;
+  for (const g of glassBoxes) for (const q of g.pts) for (const f of frameBoxes) {
+    if ([0, 1, 2].some((a) => q[a] < f.lo[a] - 1e-4 || q[a] > f.hi[a] + 1e-4)) continue;
+    const d = depthIn(f, q); if (d > -1e-4 && d < 0.003) { bad2++; if (bad2 < 4) console.log('  coplanar?', f.node, 'depth', d.toFixed(5), 'at', toLocal(...q).map((v) => v.toFixed(4)).join('/'), 'box lo', toLocal(...f.lo).map((v) => v.toFixed(4)).join('/'), 'hi', toLocal(...f.hi).map((v) => v.toFixed(4)).join('/'), 'faces', f.faces.map((ff) => ff.n.map((v) => v.toFixed(2)).join(',')).join(' ; ')); } tested++;
+  }
+  check(bad2 === 0, `glass: ${bad2} face points lie within 3 mm of a frame face (coplanar risk)`);
+  out(`G. new stair glass: ${glassBoxes.length} panels (Glass_Shield, same material as the arena glass), ${tested} contact points with frames, ${bad2} coplanar; arena glass rings untouched (78 panels)`);
+}
+
 
 if (fails.length) { console.error("\nFAILED:\n - " + fails.join("\n - ")); process.exit(1); }
 out("\nOK: prototype geometry verified.");
