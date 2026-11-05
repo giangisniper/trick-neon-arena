@@ -49,3 +49,22 @@ Honest limits: slopes of 43–45° (steeper than the 33° exterior stair) becaus
 stair width 0.84 m (side blocks at |t| 0.45 left untouched); T1 flight starts just inside the T1 front rail, after the pit rail.
 Landings are open at the sides, so spectators step off to the seat blocks. Verification: `node scripts/verify-access-prototype.mjs`.
 Renders: `stairs/`.
+
+---
+# Task 3.5 — staircase refinement (45° bay)
+Visual design kept. Connections reworked so each flight starts and ends on an existing walkable block (all levels verified):
+
+| Flight | Start | End | Steps / angle |
+|---|---|---|---|
+| T1→T2 | T1 aisle block (`T1_Scale` b8, y 0.42, kept) + 0.5 m landing, u 8.80 | T2 aisle block (`T2_Scale` b12, y 2.70, kept) at u 11.30 | 12 / 42.4° |
+| T2→T3 | same T2 block, u 11.65 (0.35 m landing) | T3 landing block (`T3_Scale` b11, y 6.72, kept) at u 15.65 | 21 / 45.1° |
+| T3→T4 | T3 landing block, u 16.42 | new T4 floor slab u 19.84–20.0 → existing door (unchanged) | 18 / 44.8° |
+
+- The T3 trench (old `T3_Scale` b10 removed) is filled by solid steps (u ≥ 14.70, from y 4.70), so the T3 landing block sits on support, not in empty space.
+- T1: the flight no longer starts at the pit rail; the pit rail and the T1 front rail are untouched. Steps 1–4 have no rail so spectators step on from the T1 decks.
+- Rails: dark frame posts + bottom rail, steel handrail, `Glass_Shield` infill embedded 15 mm into posts/rails (no coplanar faces), cyan strip under the handrail. Rail runs end where a deck is flush (T3 landing, T4 top steps). Deck-level glass guards along the T4 trench edges.
+- Slab openings (`T3_Sbalzo` u 13.2–14.7, `T4_Sbalzo` u 16.6–18.1) are now framed by dark coaming with a cyan strip. No missing canopy piece was found in the original `T4_Tettoia`; these two openings are what was interpreted as the "missing canopy".
+- Stair LEDs use their own material `Neon_Cyan_Stair` (emissive strength 1.1 vs 1.8); `Neon_Cyan`, bloom and exposure unchanged.
+- Six central glass panels stay removed (slim rails at the front edges now run to the slot); 78 glass panels unchanged; new stair glass = 30 panels (separate node `AccessStairs_45_Glass`).
+- `verify-access-prototype.mjs` adds: floating-part check (0), exposed-edge probes along the whole route (0), glass-in-frame check (0 coplanar).
+Limits: 42–45° slopes; 0.84 m wide; no real-device test. Renders: `refined/`.
