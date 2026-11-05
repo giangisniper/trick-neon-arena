@@ -16,3 +16,7 @@ Evidence for the corner pairs
 - The pairing {45°,135°} / {225°,315°} follows adjacency (next to the unique 90° side / next to the Royal stand) and the decor. It is a 2 + 2 grouping of the main architecture; the pillars of 45° and 135° are NOT identical, so a module replicated 45° → 135° needs its column clearance re-checked (0.58 vs 0.65 m from the axis).
 
 First connected pair (proposed): **corner A1 (45°) + side A (0°)**, shared boundary = the 22.5° radial plane between them.
+
+## Status (confirmed classification)
+Corner A = 45° + 135°; corner B = 225° + 315°; side A = 0° + 180°; unique side B = 90°; Royal 270° excluded and untouched. Equivalent does not mean identical: 45° and 135° differ by 7–12 cm in their `T2_Pilastri`, so the 135° adaptation must use local adjustments (not a blind copy).
+First connected pair built: **corner A 45° + side A 0°** (map: `sectors_v3.png`; details: `MODULES.md`).
