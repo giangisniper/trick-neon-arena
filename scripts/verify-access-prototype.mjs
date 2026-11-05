@@ -146,7 +146,6 @@ check(bad.length === 0, `intersections: ${[...new Set(bad)].slice(0, 8).join(" |
 out(`C. ${boxes.length} new boxes tested against ${samples.length} surface samples of existing structure + ${seatsNear} nearby seats: ${bad.length} intersections > ${ALLOWED_DEPTH * 1000} mm; intended anchoring (<= 20 mm): ${[...anchored].join("; ") || "none"}`);
 
 // ---------------------------------------------------------------- D. route continuity + clearance
-const up = []; // upward-facing horizontal surfaces near the route level
 const allPts = [...samples.map((s) => ({ q: s.q, tag: s.tag }))];
 for (const b of boxes) { // sample new boxes too
   const [x0, y0, z0] = b.lo, [x1, y1, z1] = b.hi; const st = 0.08;
