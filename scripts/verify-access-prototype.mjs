@@ -17,6 +17,18 @@ import { execFileSync } from "node:child_process";
 import { readGlb, readAccessor } from "./lib/glb.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
+// sector modules built by the pipeline (scripts/arena-variants.config.json -> variants.rooftop.accessPrototype.modules)
+const MODULES = [{ id: "corner A  45°", angle: 45, tag: "45" }, { id: "side A  0°", angle: 0, tag: "0" }];
+if (process.env.MOD === undefined) { // driver: verify every module in its own process
+  let bad = 0;
+  for (const m of MODULES) {
+    console.log(`\n=========== module ${m.id} ===========`);
+    try { execFileSync(process.execPath, [new URL(import.meta.url).pathname, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, MOD: String(MODULES.indexOf(m)) } }); } catch { bad++; }
+  }
+  console.log(bad ? `\nFAILED modules: ${bad}` : "\nOK: all modules verified.");
+  process.exit(bad ? 1 : 0);
+}
+const MOD = MODULES[+process.env.MOD];
 let basePath = process.argv[2];
 if (!basePath) {
   basePath = path.join(os.tmpdir(), "rooftop.baseline.glb");
@@ -28,12 +40,13 @@ const fails = [];
 const check = (ok, msg) => { if (!ok) fails.push(msg); return ok; };
 const out = (s) => console.log(s);
 
-const A = Math.PI / 4, ux = Math.cos(A), uz = Math.sin(A), tx = -uz, tz = ux;
+const A = (MOD.angle * Math.PI) / 180, ux = Math.cos(A), uz = Math.sin(A), tx = -uz, tz = ux;
 const toLocal = (x, y, z) => [x * ux + z * uz, x * tx + z * tz, y];
 
 const AISLE_REMOVED = { T1_Scale: 1, T1T2_Raccordo: 1, T3_Scale: 1, T4_Scale: 2, T3_Sbalzo: 1, T4_Sbalzo: 1, T3_ParetiFondo: 1, T1_Neon_Scale_cyan: 1, T2_Neon_Fronte_pink: 1, T2_Neon_Scale_cyan: 1, T3_Neon_Fronte_cyan: 1, T3_Neon_Scale_cyan: 2, T4_Neon_Fronte_cyan: 1, T4_Neon_Scale_cyan: 2 }; // central aisle blocks replaced by the staircases
 const MODIFIED = new Set(["T4_ParetiFondo", "Parete_Esterna", "Vetro_T2", "Vetro_T3", "Vetro_T4", ...Object.keys(AISLE_REMOVED)]);
 const isNew = (n) => /^(AccessDoor_|AccessGate_|AccessRail_|AccessLanding_|AccessStairs?_|SpectatorCorridor_)/.test(n);
+const isMine = (n) => isNew(n) && (n.endsWith(`_${MOD.tag}`) || n.includes(`_${MOD.tag}_`));
 
 function meshData(g, node) {
   return node.mesh == null ? null : g.json.meshes[node.mesh].primitives.map((p) => ({
@@ -73,7 +86,7 @@ const blocksOf = (g, name) => { const [p] = meshData(g, g.json.nodes.find((n) =>
 for (const [name, cnt] of Object.entries(AISLE_REMOVED)) {
   const a = blocksOf(base, name), b = blocksOf(neu, name), setB = new Set(b);
   const gone = a.filter((x) => !new Set(b).has(x)).length;
-  check(a.length - b.length === cnt && gone === cnt && b.every((x) => a.includes(x)), `${name}: expected ${cnt} blocks removed and the rest identical (${a.length} -> ${b.length})`);
+  check(a.length - b.length === cnt * MODULES.length && gone === cnt * MODULES.length && b.every((x) => a.includes(x)), `${name}: expected ${cnt} blocks removed and the rest identical (${a.length} -> ${b.length})`);
   void setB;
 }
 out(`A2. aisle structures: ${Object.entries(AISLE_REMOVED).map(([k, v]) => `${k} -${v}`).join(", ")} block(s) removed; all other blocks of those nodes identical`);
@@ -99,7 +112,7 @@ out(`B. glass: 84 -> ${kept} panels; removed exactly T2 13/12, T3 22/21, T4 22/2
 // ---------------------------------------------------------------- C. intersections
 // new boxes (24 vertices each, flat faces)
 const boxes = [];
-for (const n of added) {
+for (const n of added.filter(isMine)) {
   for (const p of meshData(neu, newNodes.get(n))) {
     for (let v0 = 0; v0 < p.pos.length / 3; v0 += 24) {
       const faces = [];
@@ -149,7 +162,7 @@ for (const s of samples) for (const b of boxes) {
   const d = depthIn(b, s.q);
   if (d <= 0.002) continue;
   // the door lintel occupies the volume of the removed wall panel, which already overlapped the roof canopy edge
-  if (b.node === "AccessDoor_T4_45" && s.tag === "T4_Tettoia") { anchored.add("AccessDoor_T4_45 <-> T4_Tettoia (same overlap as the removed wall panel)"); continue; }
+  if (/^AccessDoor_T4_/.test(b.node) && s.tag === "T4_Tettoia") { anchored.add(`${b.node} <-> T4_Tettoia (same overlap as the removed wall panel)`); continue; }
   if (d <= ALLOWED_DEPTH) { anchored.add(`${b.node} <-> ${s.tag}`); continue; }
   bad.push(`${b.node} intersects ${s.tag} by ${(d * 1000).toFixed(0)} mm at u/t/y ${toLocal(...s.q).map((v) => v.toFixed(2)).join("/")}`);
 }
@@ -228,7 +241,7 @@ for (const n of neu.json.nodes) {
     for (let i = 0; i < N; i += 3) {
       const v = [0, 1, 2].map((k) => { const j = p.idx ? p.idx[i + k] : i + k; return [p.pos[3 * j], p.pos[3 * j + 1], p.pos[3 * j + 2]]; });
       const lo = [0, 1, 2].map((a) => Math.min(...v.map((q) => q[a]))), hi = [0, 1, 2].map((a) => Math.max(...v.map((q) => q[a])));
-      if ([0, 1, 2].some((a) => hi[a] < region.lo[a] - 0.05 || lo[a] > region.hi[a] + 0.05)) continue;
+      if ([0, 1, 2].some((a) => hi[a] < region.lo[a] - 1.0 || lo[a] > region.hi[a] + 1.0)) continue;
       exTris.push({ v, lo, hi, nm: n.name });
     }
   }
@@ -354,6 +367,35 @@ out(`F. exposed edges: ${probes} lateral probes along the route (u 8.3-19.9, bot
   }
   check(unbacked.length === 0, `neon strips without a surface behind them: ${unbacked.slice(0, 8).join(" | ")}${unbacked.length > 8 ? ` (+${unbacked.length - 8})` : ""}`);
   out(`H. neon strips in the bay: ${nNeon} checked, ${unbacked.length} hanging without a surface behind them`);
+}
+
+// ---------------------------------------------------------------- I. module containment + shared boundaries (±22.5°) and duplicates between modules
+{
+  const ang = MOD.angle;
+  let maxDev = 0, minToBoundary = Infinity, worst = "", minFront = Infinity;
+  for (const b of boxes) if (!/^AccessGate_/.test(b.node)) for (const f of b.fv) for (const q of f) { // (the gate piers ARE the outer wall segment up to its own corner: they end exactly where the original wall segment ends)
+    const a = ((Math.atan2(q[2], q[0]) * 180) / Math.PI - ang + 540) % 360 - 180; // signed angle from the module axis
+    const dev = Math.abs(a); maxDev = Math.max(maxDev, dev);
+    const r = Math.hypot(q[0], q[2]); const dist = r * Math.sin(((22.5 - dev) * Math.PI) / 180); // distance to the nearest boundary plane
+    if (/^AccessRail_Front_/.test(b.node)) minFront = Math.min(minFront, dist); // re-made glass panels end where the ORIGINAL panels end (8 cm from the corner)
+    else if (dist < minToBoundary) { minToBoundary = dist; worst = b.node; }
+  }
+  check(maxDev <= 22.5, `module geometry crosses its 22.5° boundary (max ${maxDev.toFixed(2)}°)`);
+  check(minFront >= 0.05, `front glass ends ${minFront.toFixed(2)} m from the boundary`);
+  check(minToBoundary >= 0.3, `module geometry is only ${minToBoundary.toFixed(2)} m from a shared boundary (${worst})`);
+  // duplicates / overlap with the OTHER modules' new boxes
+  let overlaps = 0;
+  const others = [];
+  for (const n of added.filter((x) => !isMine(x) && !/^AccessGate_/.test(x))) for (const p of meshData(neu, newNodes.get(n))) for (let v0 = 0; v0 < p.pos.length / 3; v0 += 24) {
+    const pts = []; for (let k = 0; k < 24; k++) pts.push([p.pos[(v0 + k) * 3], p.pos[(v0 + k) * 3 + 1], p.pos[(v0 + k) * 3 + 2]]);
+    others.push(pts);
+  }
+  const bb = (pts) => [0, 1, 2].map((a) => [Math.min(...pts.map((q) => q[a])), Math.max(...pts.map((q) => q[a]))]);
+  const oBB = others.map(bb);
+  for (const b of boxes) if (!/^AccessGate_/.test(b.node)) for (let i = 0; i < others.length; i++) { const o = oBB[i]; if ([0, 1, 2].some((a) => b.hi[a] < o[a][0] - 0.005 || b.lo[a] > o[a][1] + 0.005)) continue; overlaps++; }
+  check(overlaps === 0, `${overlaps} new boxes of this module touch boxes of another module`);
+  // the T4 catwalk ring: this sector's catwalk block and its two neighbours' must meet at the corner column (continuous gallery)
+  out(`I. boundaries: module spans ±${maxDev.toFixed(2)}° of its axis (limit 22.5°); nearest new geometry to a shared boundary: ${minToBoundary.toFixed(2)} m (${worst}), front glass ${minFront === Infinity ? "n/a" : minFront.toFixed(2) + " m (as the original panels)"}; ${overlaps} overlaps with other modules' geometry`);
 }
 
 if (fails.length) { console.error("\nFAILED:\n - " + fails.join("\n - ")); process.exit(1); }

@@ -46,6 +46,10 @@
         "enabled": true,
         "angleDeg": 45,
       "centralStairs": true,
+        "modules": [
+          { "id": "cornerA-45", "angleDeg": 45, "tag": "45", "wings": true, "frontGlass": "rebuild" },
+          { "id": "sideA-0", "angleDeg": 0, "tag": "0", "wings": false, "frontGlass": "keep" }
+        ],
         "guards": [
           [
             "Vetro_T2",

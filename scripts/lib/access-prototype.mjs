@@ -147,9 +147,18 @@ function expect(cond, msg) { if (!cond) throw new Error(`access prototype: ${msg
 
 // ------------------------------------------------------------------ main entry
 export function applyAccessPrototype(json, bin, cfg, report) {
-  const F = frame(cfg.angleDeg);
   const state = { json, bin };
-  const log = (s) => (report.access ??= []).push(s);
+  // one entry per sector module: { id, angleDeg, tag, wings, frontGlass: "rebuild" | "keep" }
+  const modules = cfg.modules ?? [{ id: "cornerA-45", angleDeg: cfg.angleDeg, tag: String(cfg.angleDeg), wings: true, frontGlass: "rebuild" }];
+  for (const mod of modules) applyModule(state, cfg, mod, report);
+  return state.bin;
+}
+
+/** Builds the access/staircase module of ONE sector. All dimensions are in the sector's local frame (u radial, t tangential, y up). */
+function applyModule(state, cfg, mod, report) {
+  const { json } = state;
+  const F = frame(mod.angleDeg), tag = mod.tag;
+  const log = (s) => (report.access ??= []).push(`[${mod.id}] ${s}`);
 
   const frameMat3 = "Metal_Dark";
   const metalDark = "Metal_Dark", metalPanel = "Metal_Panel", rail = "Rail_Steel", led = "Neon_Cyan", tread = "Stair_Tread_Violet";
@@ -169,7 +178,7 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     b.box(led, DOOR.u0 - e, DOOR.u0 + 0.002, -DOOR.half - w, -DOOR.half, LEVEL, DOOR.top);
     b.box(led, DOOR.u0 - e, DOOR.u0 + 0.002, DOOR.half, DOOR.half + w, LEVEL, DOOR.top);
     b.box(led, DOOR.u0 - e, DOOR.u0 + 0.002, -DOOR.half - w, DOOR.half + w, DOOR.top, DOOR.top + w);
-    emitNode(state, "AccessDoor_T4_45", b);
+    emitNode(state, `AccessDoor_T4_${tag}`, b);
   }
 
   // ---- 2. outer wall: 45° segment -> piers + sill + lintel (gate)
@@ -196,7 +205,7 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     pier(-1); pier(1);
     b.box(metalPanel, WALL.in, WALL.out, -GATE.half, GATE.half, yLo, LEVEL); // sill block under the opening
     b.box(metalPanel, WALL.in, WALL.out, -GATE.half, GATE.half, GATE.top, yHi); // lintel
-    emitNode(state, "AccessGate_45", b);
+    emitNode(state, `AccessGate_${tag}`, b);
     // LED frame on both faces of the gate
     const l = new Builder(F);
     const w = 0.03, d = 0.012;
@@ -205,39 +214,57 @@ export function applyAccessPrototype(json, bin, cfg, report) {
       l.box(led, ua, ub, GATE.half, GATE.half + w, LEVEL, GATE.top + w);
       l.box(led, ua, ub, -GATE.half, GATE.half, GATE.top, GATE.top + w);
     }
-    emitNode(state, "AccessGate_45_LED", l);
+    emitNode(state, `AccessGate_${tag}_LED`, l);
   }
 
   // ---- 3. six glass panels: re-made as framed glass (dark posts, glass embedded in the existing top rail) joined to the staircase rails
   {
     const gl3 = new Builder(F), fr3 = new Builder(F);
     const GT3 = 0.014;
-    for (const [ring, panels] of cfg.guards) {
-      const info = readBlocks(state, ring, F);
-      for (const p of panels) {
-        const blk = info.blocks[p];
-        expect(blk, `${ring} panel ${p} missing`);
-        expect(blk.mx[2] - blk.mn[2] > 0.9 && blk.mx[0] - blk.mn[0] < 0.1, `${ring} panel ${p} is not a thin vertical panel`);
-        expect(Math.abs((blk.mn[1] + blk.mx[1]) / 2) < 6, `${ring} panel ${p} is not in the 45° bay`);
-        const uc = (blk.mn[0] + blk.mx[0]) / 2, [y0, y1] = [blk.mn[2], blk.mx[2]];
-        let [t0, t1] = [blk.mn[1], blk.mx[1]];
-        if (ring !== "Vetro_T2") { if (t0 > 0) t0 = 0.4375; else t1 = -0.4375; } // T3/T4: corner post shared with the stair rail
-        const n = Math.max(1, Math.ceil((t1 - t0) / 1.3));
-        const sq = 0.04;
-        for (let i = 0; i <= n; i++) {
-          const t = t0 + ((t1 - t0) * i) / n, tc = i === 0 ? t0 + sq / 2 : i === n ? t1 - sq / 2 : t;
-          fr3.box(frameMat3, uc - sq / 2, uc + sq / 2, tc - sq / 2, tc + sq / 2, y0 - 0.02, y1 + 0.02);
-          if (i < n) {
-            const ta = (i === 0 ? t0 + sq : t + sq / 2) - 0.015, tb = ((i + 1 === n) ? t1 - sq : t + (t1 - t0) / n - sq / 2) + 0.015;
-            gl3.box("Glass_Shield", uc - GT3 / 2, uc + GT3 / 2, Math.min(ta, tb), Math.max(ta, tb), y0 - 0.015, y1 - 0.01);
-          }
+    const sq = 0.04;
+    /** one framed-glass run between two tangential positions on the front line u = uc (dark posts at both ends, glass embedded into the top rail) */
+    const frontBay = (uc, y0, y1, t0, t1, topRail) => {
+      const n = Math.max(1, Math.ceil(Math.abs(t1 - t0) / 1.3));
+      for (let i = 0; i <= n; i++) {
+        const t = t0 + ((t1 - t0) * i) / n, dir = Math.sign(t1 - t0), tc = i === 0 ? t0 + dir * sq / 2 : i === n ? t1 - dir * sq / 2 : t;
+        fr3.box(frameMat3, uc - sq / 2, uc + sq / 2, tc - sq / 2, tc + sq / 2, y0 - 0.02, y1 + 0.02);
+        if (i < n) {
+          const ta = (i === 0 ? t0 + dir * sq : t + dir * sq / 2) - dir * 0.015, tb = ((i + 1 === n) ? t1 - dir * sq : t + (t1 - t0) / n - dir * sq / 2) + dir * 0.015;
+          gl3.box("Glass_Shield", uc - GT3 / 2, uc + GT3 / 2, Math.min(ta, tb), Math.max(ta, tb), y0 - 0.015, y1 - 0.01);
         }
-        log(`${ring}: panel ${p} (t ${t0.toFixed(2)}..${t1.toFixed(2)}, y ${y0.toFixed(2)}..${y1.toFixed(2)}) removed -> framed glass (${n} bays, dark posts, existing top rail kept)`);
       }
-      removeBlocks(state, info, new Set(panels));
+      if (topRail) fr3.box("Rail_Steel", uc - 0.03, uc + 0.03, Math.min(t0, t1), Math.max(t0, t1), y1 - 0.04, y1 + 0.02);
+      return n;
+    };
+    for (const ring of ["Vetro_T2", "Vetro_T3", "Vetro_T4"]) {
+      const info = readBlocks(state, ring, F);
+      if (mod.frontGlass === "rebuild") { // corner A (45°): the six panels beside the aisle are re-made as framed glass
+        const panels = (cfg.guards.find(([r]) => r === ring) ?? [ring, []])[1];
+        for (const p of panels) {
+          const blk = info.blocks[p];
+          expect(blk, `${ring} panel ${p} missing`);
+          expect(blk.mx[2] - blk.mn[2] > 0.9 && blk.mx[0] - blk.mn[0] < 0.1, `${ring} panel ${p} is not a thin vertical panel`);
+          expect(Math.abs((blk.mn[1] + blk.mx[1]) / 2) < 6, `${ring} panel ${p} is not in the bay`);
+          const uc = (blk.mn[0] + blk.mx[0]) / 2;
+          let [t0, t1] = [blk.mn[1], blk.mx[1]];
+          if (ring !== "Vetro_T2") { if (t0 > 0) t0 = 0.4375; else t1 = -0.4375; } // T3/T4: corner post shared with the stair rail
+          const n = frontBay(uc, blk.mn[2], blk.mx[2], t0, t1, false);
+          log(`${ring}: panel ${p} (t ${t0.toFixed(2)}..${t1.toFixed(2)}) removed -> framed glass (${n} bays, existing top rail kept)`);
+        }
+        removeBlocks(state, info, new Set(panels));
+      } else { // side A (0°): original panels stay; only the 0.15-0.2 m strip between the stair rail and the first panel is closed
+        for (const blk of info.blocks) {
+          if (!(blk.mx[2] - blk.mn[2] > 0.9 && blk.mx[0] - blk.mn[0] < 0.1 && blk.mn[0] > 5)) continue; // thin vertical panels of THIS sector (u > 0)
+          const lo = Math.min(Math.abs(blk.mn[1]), Math.abs(blk.mx[1])), sameSide = blk.mn[1] * blk.mx[1] > 0;
+          if (!sameSide || lo < 0.5 || lo > 0.8 || Math.abs(blk.mn[1] + blk.mx[1]) > 12) continue;
+          const sgn = blk.mn[1] > 0 ? 1 : -1, uc = (blk.mn[0] + blk.mx[0]) / 2;
+          frontBay(uc, blk.mn[2], blk.mx[2], sgn * 0.4375, sgn * (lo + 0.02), true);
+          log(`${ring}: original panel (t ${blk.mn[1].toFixed(2)}..${blk.mx[1].toFixed(2)}) kept; filler bay ${(lo - 0.4375).toFixed(2)} m closes the strip to the stair rail`);
+        }
+      }
     }
-    emitNode(state, "AccessRail_Front_45", fr3);
-    emitNode(state, "AccessRail_Front_45_Glass", gl3);
+    emitNode(state, `AccessRail_Front_${tag}`, fr3);
+    emitNode(state, `AccessRail_Front_${tag}_Glass`, gl3);
   }
 
   // ---- 4. catwalk LED edges (the bay gallery = perimeter spectator walkway)
@@ -245,7 +272,7 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     const b = new Builder(F);
     b.box(led, 20.3, 20.33, -7.6, 7.6, LEVEL, LEVEL + 0.014);
     b.box(led, 21.65, 21.68, -7.6, 7.6, LEVEL, LEVEL + 0.014);
-    emitNode(state, "SpectatorCorridor_45_LED", b);
+    emitNode(state, `SpectatorCorridor_${tag}_LED`, b);
   }
 
   // ---- 5. exterior landing + rails
@@ -266,8 +293,8 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     // +t side, only beyond the stair opening
     for (let u = sx + h; u <= LANDING.u1 - h + 1e-6; u += (LANDING.u1 - sx - RAIL.post) / 2) post(u, LANDING.half - h);
     bar(sx, LANDING.u1, LANDING.half - RAIL.post, LANDING.half, LEVEL + RAIL.h - RAIL.post); bar(sx, LANDING.u1, LANDING.half - RAIL.post, LANDING.half, LEVEL + 0.5);
-    emitNode(state, "AccessLanding_T4_45", b);
-    emitNode(state, "AccessLanding_T4_45_LED", l);
+    emitNode(state, `AccessLanding_T4_${tag}`, b);
+    emitNode(state, `AccessLanding_T4_${tag}_LED`, l);
   }
 
   // ---- 6. first stair flight along the facade (descends towards +t) + lower landing
@@ -305,10 +332,10 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     rb.box(rail, uR - h, uR + h, tEnd + 1.2 - h, tEnd + 1.2 + h, yEnd, yEnd + RAIL.h);
     rb.box(rail, uA, uB + 0.05, tEnd + 1.2 - RAIL.post, tEnd + 1.2, yEnd + RAIL.h - RAIL.post, yEnd + RAIL.h);
     rb.box(rail, uA, uB + 0.05, tEnd + 1.2 - RAIL.post, tEnd + 1.2, yEnd + 0.5, yEnd + 0.5 + RAIL.post);
-    emitNode(state, "AccessStair_T4_45_Steps", s);
-    emitNode(state, "AccessStair_T4_45_Frame", b);
-    emitNode(state, "AccessStair_T4_45_Rail", rb);
-    emitNode(state, "AccessStair_T4_45_LED", l);
+    emitNode(state, `AccessStair_T4_${tag}_Steps`, s);
+    emitNode(state, `AccessStair_T4_${tag}_Frame`, b);
+    emitNode(state, `AccessStair_T4_${tag}_Rail`, rb);
+    emitNode(state, `AccessStair_T4_${tag}_LED`, l);
     void uS1;
     log(`exterior stair: ${STAIR.steps} steps (riser ${STAIR.riser}, tread ${STAIR.tread}, width ${STAIR.width}) from y ${LEVEL} to ${yEnd.toFixed(2)} along the facade, lower landing 1.1 x 1.2`);
   }
@@ -385,7 +412,7 @@ export function applyAccessPrototype(json, bin, cfg, report) {
     }
     fr.box(frameMat, 19.84, 20.0, -0.5, 0.5, 8.1, 10.08); st.box(tread, 19.84, 20.0, -0.5, 0.5, 10.08, 10.12); // T4 floor slab up to the existing door
     // T2 landing wings: floor from the landing to both tribune decks, solid down to the ground (no void under the landing)
-    for (const sgn of [-1, 1]) {
+    if (mod.wings) for (const sgn of [-1, 1]) {
       const a2 = sgn < 0 ? -1.04 : 0.54, b2 = sgn < 0 ? -0.54 : 1.04;
       fr.box(frameMat, 11.3, 12.07, a2, b2, 0, 2.66); st.box(tread, 11.3, 12.07, a2, b2, 2.66, 2.7);
     }
@@ -437,12 +464,11 @@ export function applyAccessPrototype(json, bin, cfg, report) {
       edge(13.2, 14.7, 6.22, 0.45);
       edge(16.6, 18.1, 9.62, 0.46);
     }
-    emitNode(state, "AccessStairs_45_Steps", st);
-    emitNode(state, "AccessStairs_45_Frame", fr);
-    emitNode(state, "AccessStairs_45_Rail", rl);
-    emitNode(state, "AccessStairs_45_Glass", gl);
-    emitNode(state, "AccessStairs_45_LED", ld);
+    emitNode(state, `AccessStairs_${tag}_Steps`, st);
+    emitNode(state, `AccessStairs_${tag}_Frame`, fr);
+    emitNode(state, `AccessStairs_${tag}_Rail`, rl);
+    emitNode(state, `AccessStairs_${tag}_Glass`, gl);
+    emitNode(state, `AccessStairs_${tag}_LED`, ld);
   }
 
-  return state.bin;
 }
