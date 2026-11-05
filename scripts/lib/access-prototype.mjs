@@ -39,11 +39,14 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** Accumulates closed hexahedra per material and emits flat-shaded triangles. */
 class Builder {
-  constructor(F) { this.F = F; this.prims = new Map(); }
-  prim(mat) { if (!this.prims.has(mat)) this.prims.set(mat, { pos: [], nor: [], idx: [] }); return this.prims.get(mat); }
+  constructor(F) { this.F = F; this.prims = new Map(); this.tag = null; }
+  /** logical component tag "TYPE|key" applied to the next boxes (one tag = one component; see scripts/lib/components.mjs) */
+  t(tag) { this.tag = tag; return this; }
+  prim(mat) { if (!this.prims.has(mat)) this.prims.set(mat, { pos: [], nor: [], idx: [], tags: [] }); return this.prims.get(mat); }
   /** c[i][j][k] = local [u,t,y] corner; i: u lo/hi, j: t lo/hi, k: y lo/hi. */
   hexa(mat, c) {
     const P = this.prim(mat);
+    P.tags.push(this.tag);
     const w = (i, j, k) => this.F.toWorld(...c[i][j][k]);
     const centre = [0, 0, 0];
     for (const i of [0, 1]) for (const j of [0, 1]) for (const k of [0, 1]) { const p = w(i, j, k); for (let a = 0; a < 3; a++) centre[a] += p[a] / 8; }
@@ -85,8 +88,10 @@ function materialIndex(json, name, def) {
 function emitNode(state, name, builder) {
   const { json } = state;
   const primitives = [];
+  const manifest = [];
   for (const [matName, P] of builder.prims) {
     if (!P.idx.length) continue;
+    P.tags.forEach((tag, block) => manifest.push({ node: name, prim: primitives.length, block, tag }));
     const pos = Float32Array.from(P.pos), nor = Float32Array.from(P.nor);
     if (P.pos.length / 3 > 65535) throw new Error(`${name}: too many vertices for 16-bit indices`);
     const idx = Uint16Array.from(P.idx);
@@ -106,6 +111,7 @@ function emitNode(state, name, builder) {
   json.meshes.push({ name, primitives });
   json.nodes.push({ name, mesh: json.meshes.length - 1 });
   json.scenes[0].nodes.push(json.nodes.length - 1);
+  (state.manifest ??= []).push(...manifest);
 }
 
 /** Reads a mesh's triangle blocks (12 triangles = 36 indices = one box) with their local bounding boxes. */
@@ -151,6 +157,7 @@ export function applyAccessPrototype(json, bin, cfg, report) {
   // one entry per sector module: { id, angleDeg, tag, wings, frontGlass: "rebuild" | "keep" }
   const modules = cfg.modules ?? [{ id: "cornerA-45", angleDeg: cfg.angleDeg, tag: String(cfg.angleDeg), wings: true, frontGlass: "rebuild" }];
   for (const mod of modules) applyModule(state, cfg, mod, report);
+  report.componentManifest = state.manifest ?? [];
   return state.bin;
 }
 
@@ -172,10 +179,10 @@ function applyModule(state, cfg, mod, report) {
     removeBlocks(state, info, new Set([hit[0][1]]));
     log(`T4_ParetiFondo: removed central aisle panel (t ±${DOOR.half}, u ${DOOR.u0}-${DOOR.u1}) -> 1.10 m door`);
     const b = new Builder(F);
-    b.box(metalDark, DOOR.u0, DOOR.u1, -DOOR.half, DOOR.half, DOOR.top, DOOR.wallTop); // lintel
-    b.box(metalDark, DOOR.u0, DOOR.u1, -DOOR.half, DOOR.half, LEVEL - 0.12, LEVEL); // sill
+    b.t("PO|door").box(metalDark, DOOR.u0, DOOR.u1, -DOOR.half, DOOR.half, DOOR.top, DOOR.wallTop); // lintel
+    b.t("PO|door").box(metalDark, DOOR.u0, DOOR.u1, -DOOR.half, DOOR.half, LEVEL - 0.12, LEVEL); // sill
     const e = 0.012, w = 0.03; // LED frame on the aisle-facing side
-    b.box(led, DOOR.u0 - e, DOOR.u0 + 0.002, -DOOR.half - w, -DOOR.half, LEVEL, DOOR.top);
+    b.t("NE|door:frame").box(led, DOOR.u0 - e, DOOR.u0 + 0.002, -DOOR.half - w, -DOOR.half, LEVEL, DOOR.top);
     b.box(led, DOOR.u0 - e, DOOR.u0 + 0.002, DOOR.half, DOOR.half + w, LEVEL, DOOR.top);
     b.box(led, DOOR.u0 - e, DOOR.u0 + 0.002, -DOOR.half - w, DOOR.half + w, DOOR.top, DOOR.top + w);
     emitNode(state, `AccessDoor_T4_${tag}`, b);
@@ -200,14 +207,14 @@ function applyModule(state, cfg, mod, report) {
         const t = j === 0 ? (sign < 0 ? -tEdge : GATE.half) : (sign < 0 ? -GATE.half : tEdge);
         return [u, t, k ? yHi : yLo];
       })));
-      b.hexa(metalPanel, c);
+      b.t(sign < 0 ? "MV|gate:pierL" : "MV|gate:pierR").hexa(metalPanel, c);
     };
     pier(-1); pier(1);
-    b.box(metalPanel, WALL.in, WALL.out, -GATE.half, GATE.half, yLo, LEVEL); // sill block under the opening
-    b.box(metalPanel, WALL.in, WALL.out, -GATE.half, GATE.half, GATE.top, yHi); // lintel
+    b.t("MV|gate:sill").box(metalPanel, WALL.in, WALL.out, -GATE.half, GATE.half, yLo, LEVEL); // sill block under the opening
+    b.t("MV|gate:lintel").box(metalPanel, WALL.in, WALL.out, -GATE.half, GATE.half, GATE.top, yHi); // lintel
     emitNode(state, `AccessGate_${tag}`, b);
     // LED frame on both faces of the gate
-    const l = new Builder(F);
+    const l = new Builder(F).t("NE|gate:frame");
     const w = 0.03, d = 0.012;
     for (const [ua, ub] of [[WALL.out - 0.002, WALL.out + d], [WALL.in - d, WALL.in + 0.002]]) {
       l.box(led, ua, ub, -GATE.half - w, -GATE.half, LEVEL, GATE.top + w);
@@ -223,17 +230,17 @@ function applyModule(state, cfg, mod, report) {
     const GT3 = 0.014;
     const sq = 0.04;
     /** one framed-glass run between two tangential positions on the front line u = uc (dark posts at both ends, glass embedded into the top rail) */
-    const frontBay = (uc, y0, y1, t0, t1, topRail) => {
+    const frontBay = (uc, y0, y1, t0, t1, topRail, tg) => {
       const n = Math.max(1, Math.ceil(Math.abs(t1 - t0) / 1.3));
       for (let i = 0; i <= n; i++) {
         const t = t0 + ((t1 - t0) * i) / n, dir = Math.sign(t1 - t0), tc = i === 0 ? t0 + dir * sq / 2 : i === n ? t1 - dir * sq / 2 : t;
-        fr3.box(frameMat3, uc - sq / 2, uc + sq / 2, tc - sq / 2, tc + sq / 2, y0 - 0.02, y1 + 0.02);
+        fr3.t(`RG|${tg}`).box(frameMat3, uc - sq / 2, uc + sq / 2, tc - sq / 2, tc + sq / 2, y0 - 0.02, y1 + 0.02);
         if (i < n) {
           const ta = (i === 0 ? t0 + dir * sq : t + dir * sq / 2) - dir * 0.015, tb = ((i + 1 === n) ? t1 - dir * sq : t + (t1 - t0) / n - dir * sq / 2) + dir * 0.015;
-          gl3.box("Glass_Shield", uc - GT3 / 2, uc + GT3 / 2, Math.min(ta, tb), Math.max(ta, tb), y0 - 0.015, y1 - 0.01);
+          gl3.t(`VT|${tg}:${i + 1}`).box("Glass_Shield", uc - GT3 / 2, uc + GT3 / 2, Math.min(ta, tb), Math.max(ta, tb), y0 - 0.015, y1 - 0.01);
         }
       }
-      if (topRail) fr3.box("Rail_Steel", uc - 0.03, uc + 0.03, Math.min(t0, t1), Math.max(t0, t1), y1 - 0.04, y1 + 0.02);
+      if (topRail) fr3.t(`CR|${tg}`).box("Rail_Steel", uc - 0.03, uc + 0.03, Math.min(t0, t1), Math.max(t0, t1), y1 - 0.04, y1 + 0.02);
       return n;
     };
     for (const ring of ["Vetro_T2", "Vetro_T3", "Vetro_T4"]) {
@@ -248,7 +255,7 @@ function applyModule(state, cfg, mod, report) {
           const uc = (blk.mn[0] + blk.mx[0]) / 2;
           let [t0, t1] = [blk.mn[1], blk.mx[1]];
           if (ring !== "Vetro_T2") { if (t0 > 0) t0 = 0.4375; else t1 = -0.4375; } // T3/T4: corner post shared with the stair rail
-          const n = frontBay(uc, blk.mn[2], blk.mx[2], t0, t1, false);
+          const n = frontBay(uc, blk.mn[2], blk.mx[2], t0, t1, false, `front:${ring.replace("Vetro_", "")}:${t0 + t1 > 0 ? "R" : "L"}`);
           log(`${ring}: panel ${p} (t ${t0.toFixed(2)}..${t1.toFixed(2)}) removed -> framed glass (${n} bays, existing top rail kept)`);
         }
         removeBlocks(state, info, new Set(panels));
@@ -258,7 +265,7 @@ function applyModule(state, cfg, mod, report) {
           const lo = Math.min(Math.abs(blk.mn[1]), Math.abs(blk.mx[1])), sameSide = blk.mn[1] * blk.mx[1] > 0;
           if (!sameSide || lo < 0.5 || lo > 0.8 || Math.abs(blk.mn[1] + blk.mx[1]) > 12) continue;
           const sgn = blk.mn[1] > 0 ? 1 : -1, uc = (blk.mn[0] + blk.mx[0]) / 2;
-          frontBay(uc, blk.mn[2], blk.mx[2], sgn * 0.4375, sgn * (lo + 0.02), true);
+          frontBay(uc, blk.mn[2], blk.mx[2], sgn * 0.4375, sgn * (lo + 0.02), true, `filler:${ring.replace("Vetro_", "")}:${sgn > 0 ? "R" : "L"}`);
           log(`${ring}: original panel (t ${blk.mn[1].toFixed(2)}..${blk.mx[1].toFixed(2)}) kept; filler bay ${(lo - 0.4375).toFixed(2)} m closes the strip to the stair rail`);
         }
       }
@@ -270,8 +277,8 @@ function applyModule(state, cfg, mod, report) {
   // ---- 4. catwalk LED edges (the bay gallery = perimeter spectator walkway)
   {
     const b = new Builder(F);
-    b.box(led, 20.3, 20.33, -7.6, 7.6, LEVEL, LEVEL + 0.014);
-    b.box(led, 21.65, 21.68, -7.6, 7.6, LEVEL, LEVEL + 0.014);
+    b.t("NE|catwalk:inner").box(led, 20.3, 20.33, -7.6, 7.6, LEVEL, LEVEL + 0.014);
+    b.t("NE|catwalk:outer").box(led, 21.65, 21.68, -7.6, 7.6, LEVEL, LEVEL + 0.014);
     emitNode(state, `SpectatorCorridor_${tag}_LED`, b);
   }
 
@@ -279,20 +286,20 @@ function applyModule(state, cfg, mod, report) {
   const uW = WALL.out - EMB; // anchored 2 cm into the wall
   {
     const b = new Builder(F), l = new Builder(F);
-    b.box(metalDark, uW, LANDING.u1, -LANDING.half, LANDING.half, LEVEL - LANDING.thick, LEVEL);
-    l.box(led, LANDING.u1 - 0.002, LANDING.u1 + 0.012, -LANDING.half, LANDING.half, LEVEL - 0.1, LEVEL - 0.05);
-    const post = (u, t) => b.box(rail, u - RAIL.post / 2, u + RAIL.post / 2, t - RAIL.post / 2, t + RAIL.post / 2, LEVEL, LEVEL + RAIL.h);
-    const bar = (u0, u1, t0, t1, y) => b.box(rail, u0, u1, t0, t1, y, y + RAIL.post);
+    b.t("PL|extlanding").box(metalDark, uW, LANDING.u1, -LANDING.half, LANDING.half, LEVEL - LANDING.thick, LEVEL);
+    l.t("NE|extlanding").box(led, LANDING.u1 - 0.002, LANDING.u1 + 0.012, -LANDING.half, LANDING.half, LEVEL - 0.1, LEVEL - 0.05);
+    const post = (u, t, g) => b.t(`RG|extlanding:${g}`).box(rail, u - RAIL.post / 2, u + RAIL.post / 2, t - RAIL.post / 2, t + RAIL.post / 2, LEVEL, LEVEL + RAIL.h);
+    const bar = (u0, u1, t0, t1, y, g) => b.t(`CR|extlanding:${g}`).box(rail, u0, u1, t0, t1, y, y + RAIL.post);
     const h = RAIL.post / 2, sx = STAIR.width + uW; // stair side meets the landing at u = sx
     // -t side
-    for (let u = uW + h; u <= LANDING.u1 - h + 1e-6; u += (LANDING.u1 - uW - RAIL.post) / 4) post(u, -LANDING.half + h);
-    bar(uW, LANDING.u1, -LANDING.half, -LANDING.half + RAIL.post, LEVEL + RAIL.h - RAIL.post); bar(uW, LANDING.u1, -LANDING.half, -LANDING.half + RAIL.post, LEVEL + 0.5);
+    for (let u = uW + h; u <= LANDING.u1 - h + 1e-6; u += (LANDING.u1 - uW - RAIL.post) / 4) post(u, -LANDING.half + h, "L");
+    bar(uW, LANDING.u1, -LANDING.half, -LANDING.half + RAIL.post, LEVEL + RAIL.h - RAIL.post, "L"); bar(uW, LANDING.u1, -LANDING.half, -LANDING.half + RAIL.post, LEVEL + 0.5, "L");
     // outer side
-    for (let t = -LANDING.half + h; t <= LANDING.half - h + 1e-6; t += (2 * LANDING.half - RAIL.post) / 4) post(LANDING.u1 - h, t);
-    bar(LANDING.u1 - RAIL.post, LANDING.u1, -LANDING.half, LANDING.half, LEVEL + RAIL.h - RAIL.post); bar(LANDING.u1 - RAIL.post, LANDING.u1, -LANDING.half, LANDING.half, LEVEL + 0.5);
+    for (let t = -LANDING.half + h; t <= LANDING.half - h + 1e-6; t += (2 * LANDING.half - RAIL.post) / 4) post(LANDING.u1 - h, t, "O");
+    bar(LANDING.u1 - RAIL.post, LANDING.u1, -LANDING.half, LANDING.half, LEVEL + RAIL.h - RAIL.post, "O"); bar(LANDING.u1 - RAIL.post, LANDING.u1, -LANDING.half, LANDING.half, LEVEL + 0.5, "O");
     // +t side, only beyond the stair opening
-    for (let u = sx + h; u <= LANDING.u1 - h + 1e-6; u += (LANDING.u1 - sx - RAIL.post) / 2) post(u, LANDING.half - h);
-    bar(sx, LANDING.u1, LANDING.half - RAIL.post, LANDING.half, LEVEL + RAIL.h - RAIL.post); bar(sx, LANDING.u1, LANDING.half - RAIL.post, LANDING.half, LEVEL + 0.5);
+    for (let u = sx + h; u <= LANDING.u1 - h + 1e-6; u += (LANDING.u1 - sx - RAIL.post) / 2) post(u, LANDING.half - h, "R");
+    bar(sx, LANDING.u1, LANDING.half - RAIL.post, LANDING.half, LEVEL + RAIL.h - RAIL.post, "R"); bar(sx, LANDING.u1, LANDING.half - RAIL.post, LANDING.half, LEVEL + 0.5, "R");
     emitNode(state, `AccessLanding_T4_${tag}`, b);
     emitNode(state, `AccessLanding_T4_${tag}_LED`, l);
   }
@@ -305,33 +312,33 @@ function applyModule(state, cfg, mod, report) {
     for (let i = 0; i < STAIR.steps; i++) {
       const ta = t0 + STAIR.tread * i, tb = ta + STAIR.tread;
       const top = LEVEL - STAIR.riser * (i + 1);
-      s.box(tread, uA, uB, ta, tb, top - STAIR.riser, top); // solid step block (open underneath the flight, see fascia)
-      l.box(led, uA + 0.04, uB - 0.04, tb - 0.04, tb, top, top + 0.012); // nosing LED
+      s.t(`SC|ext:${String(i + 1).padStart(2, "0")}`).box(tread, uA, uB, ta, tb, top - STAIR.riser, top); // solid step block (open underneath the flight, see fascia)
+      l.t("NE|ext:nosing").box(led, uA + 0.04, uB - 0.04, tb - 0.04, tb, top, top + 0.012); // nosing LED
     }
     const tEnd = t0 + STAIR.tread * STAIR.steps, yEnd = LEVEL - STAIR.riser * STAIR.steps;
     // outer fascia (sloped plate hanging under the flight on the open side)
     const th = 0.3;
-    b.hexa(metalDark, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => {
+    b.t("TR|ext:fascia").hexa(metalDark, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => {
       const u = i ? uB + 0.05 : uB;
       const t = j ? tEnd : t0;
       const yTop = j ? yEnd : LEVEL; // slope line through the step noses
       return [u, t, k ? yTop : yTop - th - STAIR.riser];
     }))));
     // lower landing
-    b.box(metalDark, uA, uB, tEnd, tEnd + 1.2, yEnd - LANDING.thick, yEnd);
-    l.box(led, uA + 0.04, uB - 0.04, tEnd + 1.2 - 0.002, tEnd + 1.2 + 0.012, yEnd - 0.1, yEnd - 0.05);
+    b.t("PL|ext:lower").box(metalDark, uA, uB, tEnd, tEnd + 1.2, yEnd - LANDING.thick, yEnd);
+    l.t("NE|ext:lower").box(led, uA + 0.04, uB - 0.04, tEnd + 1.2 - 0.002, tEnd + 1.2 + 0.012, yEnd - 0.1, yEnd - 0.05);
     // handrail along the open (outer) side of the flight and the lower landing
     const rb = new Builder(F);
     const h = RAIL.post / 2, uR = uB + 0.05 - h;
     const slope = (t) => LEVEL - ((t - t0) * STAIR.riser) / STAIR.tread;
     const nPost = 6;
-    for (let i = 0; i <= nPost; i++) { const t = t0 + ((tEnd - t0) * i) / nPost; rb.box(rail, uR - h, uR + h, t - h, t + h, slope(t) - STAIR.riser, slope(t) - STAIR.riser + RAIL.h); }
-    const tilted = (yOff) => rb.hexa(rail, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => [i ? uR + h : uR - h, j ? tEnd : t0, (j ? slope(tEnd) : slope(t0)) - STAIR.riser + yOff + (k ? RAIL.post : 0)]))));
+    for (let i = 0; i <= nPost; i++) { const t = t0 + ((tEnd - t0) * i) / nPost; rb.t("RG|ext:flight").box(rail, uR - h, uR + h, t - h, t + h, slope(t) - STAIR.riser, slope(t) - STAIR.riser + RAIL.h); }
+    const tilted = (yOff) => rb.t("CR|ext:flight").hexa(rail, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => [i ? uR + h : uR - h, j ? tEnd : t0, (j ? slope(tEnd) : slope(t0)) - STAIR.riser + yOff + (k ? RAIL.post : 0)]))));
     tilted(RAIL.h - RAIL.post); tilted(0.5);
-    rb.box(rail, uR - h, uR + h, tEnd, tEnd + 1.2, yEnd + RAIL.h - RAIL.post, yEnd + RAIL.h); rb.box(rail, uR - h, uR + h, tEnd, tEnd + 1.2, yEnd + 0.5, yEnd + 0.5 + RAIL.post);
-    rb.box(rail, uR - h, uR + h, tEnd + 1.2 - h, tEnd + 1.2 + h, yEnd, yEnd + RAIL.h);
-    rb.box(rail, uA, uB + 0.05, tEnd + 1.2 - RAIL.post, tEnd + 1.2, yEnd + RAIL.h - RAIL.post, yEnd + RAIL.h);
-    rb.box(rail, uA, uB + 0.05, tEnd + 1.2 - RAIL.post, tEnd + 1.2, yEnd + 0.5, yEnd + 0.5 + RAIL.post);
+    rb.t("CR|ext:lower").box(rail, uR - h, uR + h, tEnd, tEnd + 1.2, yEnd + RAIL.h - RAIL.post, yEnd + RAIL.h); rb.t("CR|ext:lower").box(rail, uR - h, uR + h, tEnd, tEnd + 1.2, yEnd + 0.5, yEnd + 0.5 + RAIL.post);
+    rb.t("RG|ext:lower").box(rail, uR - h, uR + h, tEnd + 1.2 - h, tEnd + 1.2 + h, yEnd, yEnd + RAIL.h);
+    rb.t("CR|ext:lower").box(rail, uA, uB + 0.05, tEnd + 1.2 - RAIL.post, tEnd + 1.2, yEnd + RAIL.h - RAIL.post, yEnd + RAIL.h);
+    rb.t("CR|ext:lower").box(rail, uA, uB + 0.05, tEnd + 1.2 - RAIL.post, tEnd + 1.2, yEnd + 0.5, yEnd + 0.5 + RAIL.post);
     emitNode(state, `AccessStair_T4_${tag}_Steps`, s);
     emitNode(state, `AccessStair_T4_${tag}_Frame`, b);
     emitNode(state, `AccessStair_T4_${tag}_Rail`, rb);
@@ -390,6 +397,7 @@ function applyModule(state, cfg, mod, report) {
       B: [[12.25, 2.7, H], [13.2, 3.12, H], [14.15, 3.54, H], [14.43, 5.04, H], [14.7, 4.7, H], [Infinity, 4.7, 0.5]], // T2 aisle blocks, T2 wall, slab underside, then the former T3 trench
       C: [[16.6, 6.72, H], [18.1, 6.72, H], [Infinity, 8.1, 0.5]], // T3 landing, then a solid wedge from the T3 deck level, then the T4 trench floor
     };
+    const FK = { A: "F1", B: "F2", C: "F3" }; // flight keys: F1 T1-T2, F2 T2-T3, F3 T3-T4
     for (const [key, f] of Object.entries(flights)) {
       for (let k = 1; k <= f.n; k++) {
         const ua = f.u0 + (k - 1) * f.tread, ub = ua + f.tread, top = stepTop(f, k);
@@ -397,24 +405,24 @@ function applyModule(state, cfg, mod, report) {
         for (const [uUntil, base, half] of supports[key]) {
           if (u >= ub - 1e-9) break;
           const seg = Math.min(uUntil, ub);
-          if (seg > u + 1e-9) { if (top - 0.04 > base + 1e-6) fr.box(frameMat, u, seg, -half, half, base, top - 0.04); st.box(tread, u, seg, -half, half, top - 0.04, top); u = seg; topHalf = half; }
+          if (seg > u + 1e-9) { const sk = `SC|${FK[key]}:${String(k).padStart(2, "0")}`; if (top - 0.04 > base + 1e-6) fr.t(sk).box(frameMat, u, seg, -half, half, base, top - 0.04); st.t(sk).box(tread, u, seg, -half, half, top - 0.04, top); u = seg; topHalf = half; }
         }
         void topHalf;
-        ld.box(ledMat, ua, ua + 0.03, -H + 0.05, H - 0.05, top, top + 0.01); // illuminated nosing (local, dimmer material)
+        ld.t(`NE|${FK[key]}:nosing`).box(ledMat, ua, ua + 0.03, -H + 0.05, H - 0.05, top, top + 0.01); // illuminated nosing (local, dimmer material)
       }
       // sloped side stringers: they carry the glass and close the sides of the flight
       const uStart = f.u0 + DEP / f.slope, uStop = key === "B" ? 14.7 : key === "C" ? 18.1 : f.uEnd;
       for (const sgn of [-1, 1]) {
         const t0 = sgn < 0 ? -R1 : R0, t1 = sgn < 0 ? -R0 : R1;
-        fr.hexa(frameMat, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => { const u = i ? uStop : uStart; return [u, j ? t1 : t0, f.trail(u) - (k ? 0 : DEP)]; }))));
+        fr.t(`TR|${FK[key]}:${sgn < 0 ? "L" : "R"}`).hexa(frameMat, [0, 1].map((i) => [0, 1].map((j) => [0, 1].map((k) => { const u = i ? uStop : uStart; return [u, j ? t1 : t0, f.trail(u) - (k ? 0 : DEP)]; }))));
       }
       log(`stair ${f.id}: ${f.n} steps, riser ${f.riser.toFixed(3)}, tread ${f.tread.toFixed(3)} (${((Math.atan(f.slope) * 180) / Math.PI).toFixed(1)}°), u ${f.u0.toFixed(2)}-${f.uEnd.toFixed(2)}, y ${f.y0.toFixed(2)}-${(f.y0 + f.n * f.riser).toFixed(2)}`);
     }
-    fr.box(frameMat, 19.84, 20.0, -0.5, 0.5, 8.1, 10.08); st.box(tread, 19.84, 20.0, -0.5, 0.5, 10.08, 10.12); // T4 floor slab up to the existing door
+    fr.t("PL|T4slab").box(frameMat, 19.84, 20.0, -0.5, 0.5, 8.1, 10.08); st.t("PL|T4slab").box(tread, 19.84, 20.0, -0.5, 0.5, 10.08, 10.12); // T4 floor slab up to the existing door
     // T2 landing wings: floor from the landing to both tribune decks, solid down to the ground (no void under the landing)
     if (mod.wings) for (const sgn of [-1, 1]) {
       const a2 = sgn < 0 ? -1.04 : 0.54, b2 = sgn < 0 ? -0.54 : 1.04;
-      fr.box(frameMat, 11.3, 12.07, a2, b2, 0, 2.66); st.box(tread, 11.3, 12.07, a2, b2, 2.66, 2.7);
+      fr.t(`PV|wing:${sgn < 0 ? "L" : "R"}`).box(frameMat, 11.3, 12.07, a2, b2, 0, 2.66); st.t(`PV|wing:${sgn < 0 ? "L" : "R"}`).box(tread, 11.3, 12.07, a2, b2, 2.66, 2.7);
     }
 
     // ---- rails: ONE railing per side = dark posts + steel handrail with a cyan strip on top + glass infill from the stringer up to the handrail
@@ -423,16 +431,17 @@ function applyModule(state, cfg, mod, report) {
       for (const sgn of [-1, 1]) {
         const t0 = sgn < 0 ? -R1 : R0, t1 = sgn < 0 ? -R0 : R1, tc = (t0 + t1) / 2;
         const lerpY = (a, b, u) => a.top + (b.top - a.top) * ((u - a.u) / (b.u - a.u));
-        for (const p of pts) rl.box(frameMat, p.u - RT / 2, p.u + RT / 2, t0, t1, p.base, p.top);
+        const sd = sgn < 0 ? "L" : "R", fk = FK[Object.keys(flights).find((q) => flights[q] === f)];
+        for (const p of pts) rl.t(`RG|${fk}:${sd}`).box(frameMat, p.u - RT / 2, p.u + RT / 2, t0, t1, p.base, p.top);
         for (let i = 0; i < pts.length - 1; i++) {
           const a = pts[i], b = pts[i + 1];
           const slab = (B, mat, ya, yb, tlo, thi, pad) => B.hexa(mat, [0, 1].map((ii) => [0, 1].map((j) => [0, 1].map((k) => { const u = ii ? b.u + pad : a.u - pad; return [u, j ? thi : tlo, lerpY(a, b, u) - (k ? ya : yb)]; }))));
-          slab(rl, handMat, 0, RT, t0, t1, RT / 2); // handrail
-          slab(ld, ledMat, -0.01, 0, tc - 0.01, tc + 0.01, RT / 2); // cyan strip along the top of the handrail (visible from both sides)
+          slab(rl.t(`CR|${fk}:${sd}`), handMat, 0, RT, t0, t1, RT / 2); // handrail
+          slab(ld.t(`NE|${fk}:handrail:${sd}`), ledMat, -0.01, 0, tc - 0.01, tc + 0.01, RT / 2); // cyan strip along the top of the handrail (visible from both sides)
         }
         for (let i = 0; i < pts.length - 1; i++) {
           const a = pts[i], b = pts[i + 1], uA = a.u + RT / 2 - 0.015, uB = b.u - RT / 2 + 0.015;
-          gl.hexa(glassMat, [0, 1].map((ii) => [0, 1].map((j) => [0, 1].map((k) => { const u = ii ? uB : uA; return [u, tc + (j ? GT / 2 : -GT / 2), k ? lerpY(a, b, u) - RT + 0.015 : f.trail(u) - 0.015]; }))));
+          gl.t(`VT|${fk}:${sd}:${i + 1}`).hexa(glassMat, [0, 1].map((ii) => [0, 1].map((j) => [0, 1].map((k) => { const u = ii ? uB : uA; return [u, tc + (j ? GT / 2 : -GT / 2), k ? lerpY(a, b, u) - RT + 0.015 : f.trail(u) - 0.015]; }))));
         }
       }
     };
@@ -441,15 +450,18 @@ function applyModule(state, cfg, mod, report) {
     railRun(flights.B, evenly(flights.B, 3, 19)); // first two and last two steps open: people step on/off at the landings
     railRun(flights.C, [16.83, 17.43, 18.03]); // under the T4 slab; inside the T4 trench the side walls and the deck guards protect
     // deck-level guards along the T4 trench (the stair runs below the deck there): glass from the deck up to the handrail
+    let gRun = 0;
     const flatRun = (u0, u1, base, top, tcentre) => {
+      const gk = `G${++gRun}`;
       const n = Math.max(1, Math.ceil((u1 - u0) / 0.75));
       const pts = Array.from({ length: n + 1 }, (_, i) => u0 + ((u1 - u0) * i) / n);
       for (const sgn of [-1, 1]) {
         const t0 = sgn < 0 ? -tcentre - RT / 2 : tcentre - RT / 2, t1 = t0 + RT, tc = (t0 + t1) / 2;
-        for (const u of pts) rl.box(frameMat, u - RT / 2, u + RT / 2, t0, t1, base - 0.02, top);
-        rl.box(handMat, u0 - RT / 2, u1 + RT / 2, t0, t1, top - RT, top);
-        ld.box(ledMat, u0 - RT / 2, u1 + RT / 2, tc - 0.01, tc + 0.01, top, top + 0.01);
-        for (let i = 0; i < pts.length - 1; i++) gl.box(glassMat, pts[i] + RT / 2 - 0.015, pts[i + 1] - RT / 2 + 0.015, tc - GT / 2, tc + GT / 2, base - 0.015, top - RT + 0.015);
+        const sd = sgn < 0 ? "L" : "R";
+        for (const u of pts) rl.t(`RG|${gk}:${sd}`).box(frameMat, u - RT / 2, u + RT / 2, t0, t1, base - 0.02, top);
+        rl.t(`CR|${gk}:${sd}`).box(handMat, u0 - RT / 2, u1 + RT / 2, t0, t1, top - RT, top);
+        ld.t(`NE|${gk}:${sd}`).box(ledMat, u0 - RT / 2, u1 + RT / 2, tc - 0.01, tc + 0.01, top, top + 0.01);
+        for (let i = 0; i < pts.length - 1; i++) gl.t(`VT|${gk}:${sd}:${i + 1}`).box(glassMat, pts[i] + RT / 2 - 0.015, pts[i + 1] - RT / 2 + 0.015, tc - GT / 2, tc + GT / 2, base - 0.015, top - RT + 0.015);
       }
     };
     flatRun(18.12, 19.03, 9.7, 10.7, 0.5175);
@@ -457,9 +469,9 @@ function applyModule(state, cfg, mod, report) {
     // ---- clean slab openings: dark coaming with a cyan strip along the cut edges (T3/T4 cantilever slabs)
     for (const sgn of [-1, 1]) {
       const edge = (u0, u1, ySlab, tIn) => {
-        const a = sgn < 0 ? -tIn - 0.06 : tIn, b = a + 0.06;
-        fr.box(frameMat, u0, u1, a, b, ySlab - 0.005, ySlab + 0.07);
-        ld.box(ledMat, u0, u1, a + 0.02, a + 0.04, ySlab + 0.07, ySlab + 0.082);
+        const a = sgn < 0 ? -tIn - 0.06 : tIn, b = a + 0.06, ck = `coaming:${ySlab < 8 ? "T3" : "T4"}:${sgn < 0 ? "L" : "R"}`;
+        fr.t(`PA|${ck}`).box(frameMat, u0, u1, a, b, ySlab - 0.005, ySlab + 0.07);
+        ld.t(`NE|${ck}`).box(ledMat, u0, u1, a + 0.02, a + 0.04, ySlab + 0.07, ySlab + 0.082);
       };
       edge(13.2, 14.7, 6.22, 0.45);
       edge(16.6, 18.1, 9.62, 0.46);

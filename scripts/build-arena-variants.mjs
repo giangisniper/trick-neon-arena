@@ -114,6 +114,10 @@ function buildVariant(name, v, glb) {
 
   // 0b. spectator access prototype (one aisle bay), see scripts/lib/access-prototype.mjs
   if (v.accessPrototype?.enabled) bin = applyAccessPrototype(json, bin, v.accessPrototype, report);
+  if (report.componentManifest) { // logical component tags of the generated (prototype) geometry, consumed by scripts/build-component-catalogue.mjs
+    fs.mkdirSync(path.join(root, "scripts/generated"), { recursive: true });
+    fs.writeFileSync(path.join(root, "scripts/generated/access-components.manifest.json"), JSON.stringify(report.componentManifest));
+  }
 
   // 1. node removal
   const rules = v.removeNodes.map((r) => ({ ...r, re: new RegExp(r.pattern) }));
