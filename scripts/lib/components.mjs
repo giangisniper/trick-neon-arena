@@ -128,9 +128,10 @@ function tagLabel(tag) {
 
 const sideWord = (t) => (Math.abs(t) < 0.25 ? "centre" : t > 0 ? "right" : "left");
 
+export const loadOriginal = (root) => readGlb(path.join(root, "public/models/arena_trick_neon.glb"));
 /** Loads everything needed to build the catalogue. */
 export function loadSources(root) {
-  const orig = readGlb(path.join(root, "public/models/arena_trick_neon.glb"));
+  const orig = loadOriginal(root);
   const web = readGlb(path.join(root, "public/models/arena_rooftop.web.glb"));
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "scripts/generated/access-components.manifest.json"), "utf8"));
   return { orig, web, manifest };

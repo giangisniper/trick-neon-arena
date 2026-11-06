@@ -22,6 +22,12 @@ import path from "node:path";
 import { readGlb, readAccessor, writeGlb } from "./lib/glb.mjs";
 import { applyAccessPrototype } from "./lib/access-prototype.mjs";
 
+// approved component edits (Task 3.9): ordered layers, resolved through the component registry (scripts/lib/component-edits.mjs)
+const editsFile = path.join(path.resolve(import.meta.dirname, ".."), "scripts/data/component-edits.json");
+const approvedEdits = fs.existsSync(editsFile) ? JSON.parse(fs.readFileSync(editsFile, "utf8")).edits ?? [] : [];
+let applyComponentEdits = null;
+if (approvedEdits.length) { process.removeAllListeners("warning"); ({ applyComponentEdits } = await import("./lib/component-edits.mjs")); }
+
 const root = path.resolve(import.meta.dirname, "..");
 const config = JSON.parse(fs.readFileSync(path.join(root, "scripts/arena-variants.config.json"), "utf8"));
 const sourcePath = path.join(root, config.source);
@@ -118,6 +124,9 @@ function buildVariant(name, v, glb) {
     fs.mkdirSync(path.join(root, "scripts/generated"), { recursive: true });
     fs.writeFileSync(path.join(root, "scripts/generated/access-components.manifest.json"), JSON.stringify(report.componentManifest));
   }
+
+  // 0c. approved component edits (preview-approved changes saved as pipeline layers; none by default)
+  if (approvedEdits.length) bin = applyComponentEdits(json, bin, approvedEdits, { root, manifest: report.componentManifest ?? [], report });
 
   // 1. node removal
   const rules = v.removeNodes.map((r) => ({ ...r, re: new RegExp(r.pattern) }));
@@ -220,6 +229,7 @@ for (const [name, v] of Object.entries(config.variants)) {
   console.log(`\n[${name}] -> ${v.output}: ${res.bytes} B, ${res.nodes} nodes, ${res.meshes} meshes, ${res.materials} materials`);
   console.log(`  removed ${res.report.removed.length}: ${res.report.removed.join(", ")}`);
   if (res.report.access) console.log(`  access prototype:\n    ${res.report.access.join("\n    ")}`);
+  if (res.report.componentEdits) console.log(`  approved component edits:\n    ${res.report.componentEdits.join("\n    ")}`);
   if (res.report.embedded) console.log(`  glass embedded into rails: ${res.report.embedded.join("; ")}`);
   console.log(`  double-sided (open geometry): ${res.report.doubleSidedPrims.join("; ")}`);
 }
