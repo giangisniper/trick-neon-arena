@@ -74,6 +74,17 @@ export const frame = (angleDeg: number) => {
   };
 };
 
+/** Rotates a sector-local vector by yaw / pitch / roll (degrees): yaw about y (+u toward +t), pitch lifts the +u side, roll lifts the +t side. */
+export function rotateLocal(v: Vec3, rotDeg: Vec3): Vec3 {
+  const [yaw, pitch, roll] = rotDeg.map((d) => (d * Math.PI) / 180);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch), cr = Math.cos(roll), sr = Math.sin(roll);
+  let [u, t, y] = v;
+  [u, t] = [u * cy - t * sy, u * sy + t * cy];
+  [u, y] = [u * cp - y * sp, u * sp + y * cp];
+  [t, y] = [t * cr - y * sr, t * sr + y * cr];
+  return [u, t, y];
+}
+
 /** Bounding box (sector-local) of world-space xyz triplets. */
 export function localBox(world: ArrayLike<number>, angleDeg: number): Box {
   const f = frame(angleDeg), lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
@@ -108,15 +119,7 @@ export function transformWorldPoints(world: ArrayLike<number>, angleDeg: number,
   const A = anchorPoint(base, s.resize.anchor);
   const c0: Vec3 = [(base.lo[0] + base.hi[0]) / 2, (base.lo[1] + base.hi[1]) / 2, (base.lo[2] + base.hi[2]) / 2];
   const c1: Vec3 = [A[0] + (c0[0] - A[0]) * k[0], A[1] + (c0[1] - A[1]) * k[1], A[2] + (c0[2] - A[2]) * k[2]];
-  const [yaw, pitch, roll] = s.rotate.map((d) => (d * Math.PI) / 180);
-  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch), cr = Math.cos(roll), sr = Math.sin(roll);
-  const rotate = (v: Vec3): Vec3 => {
-    let [u, t, y] = v;
-    [u, t] = [u * cy - t * sy, u * sy + t * cy]; // yaw: +u toward +t
-    [u, y] = [u * cp - y * sp, u * sp + y * cp]; // pitch: lifts the +u side
-    [t, y] = [t * cr - y * sr, t * sr + y * cr]; // roll: lifts the +t side
-    return [u, t, y];
-  };
+  const rotate = (v: Vec3): Vec3 => rotateLocal(v, s.rotate);
   for (let i = 0; i < world.length; i += 3) {
     const p = f.toLocal(world[i], world[i + 1], world[i + 2]);
     const q: Vec3 = [A[0] + (p[0] - A[0]) * k[0], A[1] + (p[1] - A[1]) * k[1], A[2] + (p[2] - A[2]) * k[2]];

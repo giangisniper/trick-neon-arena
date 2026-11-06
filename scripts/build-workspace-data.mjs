@@ -29,13 +29,13 @@ const blockWorld = (r) => { // 24 world vertices of one web block
 const wanted = comps.filter((c) => c.sector === sector && [micro - 1, micro, micro + 1].includes(c.micro));
 const out = [];
 for (const c of wanted) {
-  const refs = c.kind === "prototype" ? c.blocks.map((b) => ({ node: b.node, primitive: b.primitive, block: b.block })) : c.kind === "original" && c.web?.present ? [{ node: c.web.node, primitive: c.web.primitive, block: c.web.block }] : [];
+  const refs = (c.kind === "prototype" || c.kind === "added") ? c.blocks.map((b) => ({ node: b.node, primitive: b.primitive, block: b.block })) : c.kind === "original" && c.web?.present ? [{ node: c.web.node, primitive: c.web.primitive, block: c.web.block }] : [];
   let box = null;
   if (refs.length) { const w = refs.flatMap(blockWorld); box = localBox(w, SECTORS[sector].angle); }
   out.push({
     id: c.id, m: c.micro, type: c.type, typeName: COMPONENT_TYPES[c.type], desc: c.desc, kind: c.kind,
-    node: c.kind === "prototype" ? c.node.split(" + ") : [c.node],
-    source: c.kind === "prototype" ? { tag: c.tag, generatedBy: "scripts/lib/access-prototype.mjs" } : c.kind === "original" ? { nodeIndex: c.nodeIndex, mesh: c.meshIndex, primitive: c.primitive, block: c.block, triangles: [c.block * 12, c.block * 12 + 11] } : { nodeIndex: c.nodeIndex, mesh: c.meshIndex },
+    node: (c.kind === "prototype" || c.kind === "added") ? c.node.split(" + ") : [c.node],
+    source: (c.kind === "prototype" || c.kind === "added") ? { tag: c.tag, generatedBy: c.kind === "added" ? "scripts/data/component-edits.json (additions)" : "scripts/lib/access-prototype.mjs" } : c.kind === "original" ? { nodeIndex: c.nodeIndex, mesh: c.meshIndex, primitive: c.primitive, block: c.block, triangles: [c.block * 12, c.block * 12 + 11] } : { nodeIndex: c.nodeIndex, mesh: c.meshIndex },
     blocks: refs, seatNode: c.kind === "seat" ? c.node : undefined,
     box: box ? { lo: R(box.lo), hi: R(box.hi) } : null,
     center: c.center, dims: c.dims, worldCenter: c.worldCenter, yawDeg: c.yawDeg, pitchDeg: c.pitchDeg,

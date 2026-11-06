@@ -35,7 +35,7 @@ console.log(`2. stability: a fresh derivation reproduces all ${comps.length} ids
 // 3. every block maps to exactly one component; nothing in the catalogued sectors is left without an id
 const blockOwner = new Map(); let dup = 0;
 for (const c of cat) {
-  const refs = c.kind === "prototype" ? c.source.blocks.map((b) => [b.node, b.primitive, b.block]) : c.web?.node ? [[c.web.node, c.web.primitive, c.web.block]] : [];
+  const refs = (c.kind === "prototype" || c.kind === "added") ? c.source.blocks.map((b) => [b.node, b.primitive, b.block]) : c.web?.node ? [[c.web.node, c.web.primitive, c.web.block]] : [];
   for (const [n, p, b] of refs) { const k = `${n}|${p}|${b}`; if (blockOwner.has(k)) dup++; blockOwner.set(k, c.id); }
 }
 check(dup === 0, `${dup} GLB blocks belong to more than one component`);
