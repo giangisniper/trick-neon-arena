@@ -1,5 +1,20 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Trick Neon website
+
+Official website prototype: hero -> the game -> **standalone Neon Arena** (3D) -> **Neon Tower** overview
+(separate, lightweight 3D) -> community / news / download. See [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+- **Content is configuration:** `src/config/site.ts` (nav, copy, external links — all `null` until
+  real URLs exist) and `src/config/tower.ts` (floors; placeholders until verified against the game).
+- **Arena:** drag to orbit, pinch/scroll to zoom, two-finger or right-drag to pan; presets
+  Overview / Table / Tunnel / Royal box / Upper tier; `/arena` is the full-screen page.
+  `?debug` shows draw-call/triangle counts. **Seats** button: Seat Explorer (search by seat ID, filter by
+  tier / type / status, click any seat in 3D).
+- **Asset pipeline:** `node scripts/build-arena-variants.mjs` rebuilds
+  `public/models/arena_rooftop.web.glb` and `public/data/arena-seats.v1.json` from the untouched
+  original `public/models/arena_trick_neon.glb`.
+
 ## Getting Started
 
 First, run the development server:

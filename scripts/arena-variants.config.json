@@ -1,0 +1,80 @@
+{
+  "source": "public/models/arena_trick_neon.glb",
+  "seatManifest": "public/data/arena-seats.v1.json",
+  "variants": {
+    "rooftop": {
+      "output": "public/models/arena_rooftop.web.glb",
+      "description": "Open-air rooftop: ceiling and ceiling-hung rigs removed, offline-render helpers removed, unusable textures stripped.",
+      "stripTextures": true,
+      "removeNodes": [
+        {
+          "pattern": "^Soffitto$",
+          "reason": "Ceiling slab (y 16.5-17.4, full 45x45 m footprint): the actual roof covering."
+        },
+        {
+          "pattern": "^Fari_(Corpi|Lenti)$",
+          "reason": "Spotlight rig bolted to the ceiling; floats without it."
+        },
+        {
+          "pattern": "^Traliccio$",
+          "reason": "Truss hanging from the ceiling (y 12.6-17)."
+        },
+        {
+          "pattern": "^Tubature$",
+          "reason": "Ceiling pipework (y 12.6-16.9)."
+        },
+        {
+          "pattern": "^Nebbia_Volume$",
+          "reason": "Opaque fog box authored for the offline renderer."
+        },
+        {
+          "pattern": "^Raggio_Faro_\\d+$",
+          "reason": "Light-beam volumes: opaque, all four at the origin, extending below the floor."
+        },
+        {
+          "pattern": "^Spill_",
+          "reason": "Coincident 8x-emissive duplicates of the neon tubes (z-fighting); bloom replaces them."
+        }
+      ],
+      "keepNote": "Kept on purpose: Colonne, Parete_Costole, Parete_Esterna (perimeter structure), all grandstands/tettoie, Royal stand, golden portal, tunnel, table, seats.",
+      "glassEmbed": {
+        "meshPattern": "^Vetro_T\\d$",
+        "intoFrameMetres": 0.02,
+        "reason": "Each glass panel's top face is exactly coplanar (0 mm gap) with the bottom face of its steel top rail (Vetro_Tn_Telaio, 0.06 m tall). Coplanar faces z-fight depending on GPU depth precision, which depth offsets cannot fix reliably on every device. The top 20 mm of each panel is moved INTO the rail volume, where the opaque rail hides it: no coplanar contact, same visible result."
+      },
+      "accessPrototype": {
+        "enabled": true,
+        "angleDeg": 45,
+      "centralStairs": true,
+        "modules": [
+          { "id": "cornerA-45", "angleDeg": 45, "tag": "45", "wings": true, "frontGlass": "rebuild" },
+          { "id": "sideA-0", "angleDeg": 0, "tag": "0", "wings": false, "frontGlass": "keep" }
+        ],
+        "guards": [
+          [
+            "Vetro_T2",
+            [
+              13,
+              12
+            ]
+          ],
+          [
+            "Vetro_T3",
+            [
+              22,
+              21
+            ]
+          ],
+          [
+            "Vetro_T4",
+            [
+              22,
+              21
+            ]
+          ]
+        ],
+        "reason": "PROTOTYPE for the 45\u00b0 bay only (docs/proposals/access-45deg). T4 spectator exit: 1.10 m door in the T4 back wall -> existing 1.42 m catwalk -> 1.6 x 2.3 m gate in the outer wall -> 2.2 x 2.2 m exterior landing + first stair flight. The six glass panels flanking the 45\u00b0 aisle on T2/T3/T4 become opaque dark-metal guards (rails kept). Players' tunnel and all seats are untouched."
+      }
+    }
+  }
+}
